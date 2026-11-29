@@ -5,6 +5,7 @@ import {
   validateQrReference,
   validateScorReference,
 } from './swissValidation';
+import type { SwissQrBillData } from './swissQrParser';
 import type {
   CommuneSettings,
   ExtractedInvoice,
@@ -15,6 +16,8 @@ import type {
 export interface PageText {
   pageNumber: number;
   text: string;
+  qrData?: SwissQrBillData | null;
+  ocrUsed?: boolean;
 }
 
 const MCH2_KEYWORD_RULES: Array<{ pattern: RegExp; code: string }> = [
@@ -266,12 +269,22 @@ export function groupPagesIntoInvoices(pages: PageText[]): Array<{
   pageStart: number;
   pageEnd: number;
   combinedText: string;
+  qrData: SwissQrBillData | null;
+  ocrUsed: boolean;
 }> {
   if (pages.length === 0) return [];
 
-  const groups: Array<{ pageStart: number; pageEnd: number; combinedText: string }> = [];
+  const groups: Array<{
+    pageStart: number;
+    pageEnd: number;
+    combinedText: string;
+    qrData: SwissQrBillData | null;
+    ocrUsed: boolean;
+  }> = [];
   let currentStart = pages[0].pageNumber;
   let currentTexts: string[] = [];
+  let currentQr: SwissQrBillData | null = null;
+  let currentOcr = false;
   let prevHadPaymentSlip = false;
   let prevInvoiceNum: string | null = null;
 
@@ -279,6 +292,7 @@ export function groupPagesIntoInvoices(pages: PageText[]): Array<{
     const p = pages[i];
     const text = p.text || '';
     const hasPaymentSlip =
+      Boolean(p.qrData) ||
       /Section\s+paiement|Swiss\s+QR|Payable\s+[àa]|^\s*SPC\s*$/im.test(text) ||
       Boolean(extractValidIbanFromText(text));
 
@@ -308,11 +322,17 @@ export function groupPagesIntoInvoices(pages: PageText[]): Array<{
         pageStart: currentStart,
         pageEnd: pages[i - 1].pageNumber,
         combinedText: currentTexts.join('\n--- PAGE ---\n'),
+        qrData: currentQr,
+        ocrUsed: currentOcr,
       });
       currentStart = p.pageNumber;
       currentTexts = [text];
+      currentQr = p.qrData || null;
+      currentOcr = Boolean(p.ocrUsed);
     } else {
       currentTexts.push(text);
+      if (p.qrData) currentQr = p.qrData;
+      if (p.ocrUsed) currentOcr = true;
     }
 
     prevHadPaymentSlip = hasPaymentSlip;
@@ -324,6 +344,8 @@ export function groupPagesIntoInvoices(pages: PageText[]): Array<{
       pageStart: currentStart,
       pageEnd: pages[pages.length - 1].pageNumber,
       combinedText: currentTexts.join('\n--- PAGE ---\n'),
+      qrData: currentQr,
+      ocrUsed: currentOcr,
     });
   }
 
@@ -349,38 +371,60 @@ export function parseInvoicesFromPageTexts(params: {
 
   return groups.map((group, idx) => {
     const text = group.combinedText;
-    const ibanResult = extractValidIbanFromText(text);
-    const iban = ibanResult?.iban || '';
-    const isQrIban = ibanResult?.isQrIban || false;
+    const qr = group.qrData;
 
-    const refInfo = extractPaymentReferenceFromText(text, isQrIban);
-    const { amount, currency } = extractTotalAmountFromText(text);
+    const ibanResult = extractValidIbanFromText(text);
+    const iban = qr?.iban || ibanResult?.iban || '';
+    const isQrIban = qr ? qr.isQrIban : ibanResult?.isQrIban || false;
+
+    const refInfo =
+      qr && qr.paymentReference
+        ? { referenceType: qr.referenceType, paymentReference: qr.paymentReference }
+        : extractPaymentReferenceFromText(text, isQrIban);
+
+    const textAmount = extractTotalAmountFromText(text);
+    const amount = qr?.amount !== null && qr?.amount !== undefined ? qr.amount : textAmount.amount;
+    const currency = qr?.currency || textAmount.currency;
+
     const invoiceNumber = extractInvoiceNumber(text, idx + 1);
-    const supplier = extractSupplierInfo(text, idx + 1);
+    const textSupplier = extractSupplierInfo(text, idx + 1);
+    const supplierName = qr?.creditorName || textSupplier.supplierName;
+    const supplierStreet = qr?.creditorStreet || textSupplier.supplierStreet;
+    const supplierPostalCode = qr?.creditorPostalCode || textSupplier.supplierPostalCode;
+    const supplierCity = qr?.creditorCity || textSupplier.supplierCity;
+
     const dates = extractAllDatesIso(text);
     const invoiceDate = dates[0] || todayIso;
     const dueDate = dates[1] || invoiceDate;
 
     const mch2Suggestion = suggestMch2Account(
       text,
-      supplier.supplierName,
+      supplierName,
       iban,
       params.mch2Accounts,
       params.supplierRules,
     );
 
     const description =
-      mch2Suggestion.descriptionHint || extractShortDescription(text, supplier.supplierName);
-    const cresusLabel = `${supplier.supplierName} - ${description}`.slice(0, 80);
+      mch2Suggestion.descriptionHint ||
+      qr?.unstructuredMessage ||
+      extractShortDescription(text, supplierName);
+    const cresusLabel = `${supplierName} - ${description}`.slice(0, 80);
+
+    const sourceLabel = group.ocrUsed
+      ? qr
+        ? 'OCR local CPU + QR-facture suisse décodée (100 % hors-ligne).'
+        : 'OCR local CPU depuis scan image (100 % hors-ligne).'
+      : 'Extraction locale directe depuis la couche texte & QR-facture PDF (100 % hors-ligne).';
 
     return {
       id: `local-${Date.now()}-${idx + 1}`,
       pageStart: group.pageStart,
       pageEnd: group.pageEnd,
-      supplierName: supplier.supplierName,
-      supplierStreet: supplier.supplierStreet,
-      supplierPostalCode: supplier.supplierPostalCode,
-      supplierCity: supplier.supplierCity,
+      supplierName,
+      supplierStreet,
+      supplierPostalCode,
+      supplierCity,
       supplierIban: normalizeIban(iban),
       referenceType: refInfo.referenceType,
       paymentReference: refInfo.paymentReference,
@@ -398,8 +442,7 @@ export function parseInvoicesFromPageTexts(params: {
       cresusLabel,
       status: 'pending',
       duplicateMatch: null,
-      confidenceNote:
-        'Extraction locale directe depuis la couche texte & QR-facture PDF (100 % hors-ligne).',
+      confidenceNote: sourceLabel,
     };
   });
 }

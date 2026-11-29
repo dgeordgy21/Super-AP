@@ -15,6 +15,7 @@ import type {
   Mch2Account,
   PaymentReferenceType,
 } from '../src/lib/types';
+import { extractPdfPagesWithLocalOcr } from './ocrUtils';
 
 export function validateOllamaBaseUrl(rawUrl: string): string {
   const trimmed = (rawUrl || '').trim().replace(/\/+$/, '');
@@ -155,12 +156,13 @@ export async function analyzeMultiInvoicePdfWithOllama(params: {
   const baseUrl = validateOllamaBaseUrl(params.settings.ollamaUrl);
   const model = (params.settings.ollamaModel || 'qwen2.5:3b').trim();
 
-  const pages = await extractPdfPageTexts(params.pdfBuffer);
+  const pages = await extractPdfPagesWithLocalOcr(params.pdfBuffer);
   const totalChars = pages.reduce((acc, p) => acc + p.text.trim().length, 0);
+  const hasAnyQr = pages.some((p) => Boolean(p.qrData));
 
-  if (totalChars < 20) {
+  if (totalChars < 10 && !hasAnyQr) {
     throw new Error(
-      "Ce PDF semble être un scan image sans couche texte (0 texte détecté). En mode 100 % local CPU, passez votre scan par un outil OCR (ex. OCRmyPDF) ou utilisez des factures PDF natives.",
+      "Impossible d'extraire du texte ou un QR-code suisse depuis ce PDF.",
     );
   }
 
@@ -280,32 +282,41 @@ ${rulesText}`;
     const pageStart = Math.max(1, Math.min(params.totalPages, Number(item.pageStart) || 1));
     const pageEnd = Math.max(pageStart, Math.min(params.totalPages, Number(item.pageEnd) || pageStart));
 
-    // Recouper l'IBAN et la référence avec le texte exact de ces pages pour éviter toute erreur de chiffre du petit modèle CPU
-    const sliceText = pages
-      .filter((p) => p.pageNumber >= pageStart && p.pageNumber <= pageEnd)
-      .map((p) => p.text)
-      .join('\n');
+    // Recouper l'IBAN et la référence avec le texte exact et le QR-code décodé de ces pages
+    const slicePages = pages.filter((p) => p.pageNumber >= pageStart && p.pageNumber <= pageEnd);
+    const sliceText = slicePages.map((p) => p.text).join('\n');
+    const sliceQr = slicePages.find((p) => p.qrData)?.qrData || null;
+    const usedOcr = slicePages.some((p) => p.ocrUsed);
 
     const llmIban = normalizeIban(String(item.supplierIban || ''));
     const llmIbanValid = validateIban(llmIban);
     const deterministicIban = extractValidIbanFromText(sliceText);
 
-    const finalIban = llmIbanValid.valid
-      ? llmIbanValid.normalized
-      : deterministicIban?.iban || llmIban;
-    const isQrIban = llmIbanValid.valid
-      ? llmIbanValid.isQrIban
-      : deterministicIban?.isQrIban || false;
+    const finalIban = sliceQr?.iban
+      ? sliceQr.iban
+      : llmIbanValid.valid
+        ? llmIbanValid.normalized
+        : deterministicIban?.iban || llmIban;
+    const isQrIban = sliceQr
+      ? sliceQr.isQrIban
+      : llmIbanValid.valid
+        ? llmIbanValid.isQrIban
+        : deterministicIban?.isQrIban || false;
 
     let refType: PaymentReferenceType = 'NON';
     const rawRefType = String(item.referenceType || '').toUpperCase();
-    if (rawRefType === 'QRR' || rawRefType === 'SCOR' || rawRefType === 'NON') {
+    if (sliceQr && sliceQr.paymentReference) {
+      refType = sliceQr.referenceType;
+    } else if (rawRefType === 'QRR' || rawRefType === 'SCOR' || rawRefType === 'NON') {
       refType = rawRefType;
     } else if (isQrIban) {
       refType = 'QRR';
     }
 
-    let paymentReference = String(item.paymentReference || '').trim();
+    let paymentReference =
+      sliceQr && sliceQr.paymentReference
+        ? sliceQr.paymentReference
+        : String(item.paymentReference || '').trim();
     if (refType === 'QRR') {
       paymentReference = normalizeQrReference(paymentReference);
     }
@@ -327,8 +338,10 @@ ${rulesText}`;
       ? String(item.dueDate)
       : invoiceDate;
 
-    const supplierName = String(item.supplierName || `Fournisseur ${idx + 1}`).trim();
-    const description = String(item.description || 'Facture fournisseur').trim();
+    const supplierName = sliceQr?.creditorName || String(item.supplierName || `Fournisseur ${idx + 1}`).trim();
+    const description = String(
+      item.description || sliceQr?.unstructuredMessage || 'Facture fournisseur',
+    ).trim();
 
     const matchedRule = params.supplierRules.find(
       (r) =>
@@ -338,15 +351,18 @@ ${rulesText}`;
 
     const debitAccount = String(matchedRule?.debitAccount || item.debitAccount || '3130').trim();
     const cresusLabel = String(item.cresusLabel || `${supplierName} - ${description}`).trim();
+    const parsedAmount = sliceQr?.amount ?? Number(Number(item.amount || 0).toFixed(2));
+    const finalCurrency =
+      sliceQr?.currency || (String(item.currency || 'CHF').toUpperCase() === 'EUR' ? 'EUR' : 'CHF');
 
     return {
       id: `ollama-${Date.now()}-${idx + 1}`,
       pageStart,
       pageEnd,
       supplierName,
-      supplierStreet: String(item.supplierStreet || '').trim(),
-      supplierPostalCode: String(item.supplierPostalCode || '').trim(),
-      supplierCity: String(item.supplierCity || '').trim(),
+      supplierStreet: sliceQr?.creditorStreet || String(item.supplierStreet || '').trim(),
+      supplierPostalCode: sliceQr?.creditorPostalCode || String(item.supplierPostalCode || '').trim(),
+      supplierCity: sliceQr?.creditorCity || String(item.supplierCity || '').trim(),
       supplierIban: finalIban,
       referenceType: refType,
       paymentReference,
@@ -354,8 +370,8 @@ ${rulesText}`;
       invoiceDate,
       dueDate,
       executionDate: dueDate >= todayIso ? dueDate : todayIso,
-      amount: Number(Number(item.amount || 0).toFixed(2)),
-      currency: String(item.currency || 'CHF').toUpperCase() === 'EUR' ? 'EUR' : 'CHF',
+      amount: parsedAmount,
+      currency: finalCurrency,
       vatRate: null,
       vatAmount: null,
       description,
@@ -364,7 +380,9 @@ ${rulesText}`;
       cresusLabel,
       status: 'pending',
       duplicateMatch: null,
-      confidenceNote: `Analysée localement par Ollama CPU (${model}) avec vérification QR/IBAN.`,
+      confidenceNote: usedOcr
+        ? `Analysée localement par OCR CPU + Ollama (${model}) avec décodage QR/IBAN.`
+        : `Analysée localement par Ollama CPU (${model}) avec vérification QR/IBAN.`,
     };
   });
 }

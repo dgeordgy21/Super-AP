@@ -359,17 +359,17 @@ export function SettingsView({
               {
                 id: 'ollama' as AnalysisProvider,
                 title: 'Ollama CPU (100 % local)',
-                desc: 'Analyse intelligente par modèle local (ex. qwen2.5:3b) dans votre conteneur Docker.',
+                desc: 'OCR local intégré + analyse intelligente (ex. qwen2.5:3b) pour PDF natifs ou scannés.',
               },
               {
                 id: 'local_rules' as AnalysisProvider,
                 title: 'Extraction directe sans IA',
-                desc: 'Lecture instantanée des QR-factures et textes PDF sans modèle IA ni carte graphique.',
+                desc: 'OCR local + décodage direct des QR-factures suisses, sans modèle IA ni carte graphique.',
               },
               {
                 id: 'gemini' as AnalysisProvider,
                 title: 'Gemini API (Cloud)',
-                desc: 'Optionnel : utile uniquement pour des scans image sans couche texte.',
+                desc: 'Optionnel : traitement externe via clé API serveur si vous souhaitez déléguer au cloud.',
               },
             ].map((opt) => {
               const selected = form.analysisProvider === opt.id;

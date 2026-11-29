@@ -22,10 +22,10 @@ import {
   upsertMch2Account,
 } from './server/db';
 import { analyzeMultiInvoicePdfWithGemini } from './server/geminiAnalyzer';
+import { extractPdfPagesWithLocalOcr } from './server/ocrUtils';
 import {
   analyzeMultiInvoicePdfWithOllama,
   checkOllamaStatus,
-  extractPdfPageTexts,
   pullOllamaModel,
 } from './server/ollamaAnalyzer';
 import { generateDemoBatchBundle, getPdfPageCount, splitPdfByRanges } from './server/pdfUtils';
@@ -200,12 +200,13 @@ app.post('/api/invoices/analyze', upload.single('pdf'), async (req, res) => {
         supplierRules,
       });
     } else if (settings.analysisProvider === 'local_rules') {
-      const pages = await extractPdfPageTexts(req.file.buffer);
+      const pages = await extractPdfPagesWithLocalOcr(req.file.buffer);
       const totalChars = pages.reduce((sum, p) => sum + p.text.trim().length, 0);
-      if (totalChars < 20) {
+      const hasAnyQr = pages.some((p) => Boolean(p.qrData));
+      if (totalChars < 10 && !hasAnyQr) {
         res.status(422).json({
           error:
-            "Ce PDF est une image scannée sans couche texte. Passez-le par un outil OCR local (ex. OCRmyPDF) ou utilisez un PDF numérique natif.",
+            "Impossible de lire du texte ou un QR-code suisse dans ce PDF (document vide ou résolution insuffisante).",
         });
         return;
       }
