@@ -1,0 +1,6 @@
+{
+  "name": "Bourse Vaud — Factures MCH2 & OPAE",
+  "description": "Automatisation de la saisie des factures fournisseurs pour boursier communal (Canton de Vaud) : découpage PDF, imputation MCH2, export Crésus Comptabilité et paiement PostFinance OPAE ISO 20022 (pain.001).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,14 @@
+services:
+  bourse-vaud:
+    build: .
+    container_name: bourse-vaud-factures
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - DB_PATH=/app/data/boursier.db
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+    volumes:
+      - ./data:/app/data

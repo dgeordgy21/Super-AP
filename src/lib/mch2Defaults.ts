@@ -1,0 +1,55 @@
+import type { Mch2Account, CommuneSettings } from './types';
+
+export const DEFAULT_COMMUNE_SETTINGS: CommuneSettings = {
+  communeName: 'Commune de Mont-sur-Vaud',
+  street: 'Place de la Maison de Commune 1',
+  postalCode: '1110',
+  city: 'Morges',
+  iban: 'CH5809000000100045678',
+  bic: 'POFICHBEXXX',
+  defaultCreditAccount: '2000',
+  cresusSeparator: 'tab',
+  cresusDateFormat: 'DD.MM.YYYY',
+  cresusIncludeHeader: false,
+  fiscalYear: 2026,
+};
+
+/**
+ * Plan comptable MCH2 standard adapté aux communes du Canton de Vaud.
+ */
+export const DEFAULT_MCH2_ACCOUNTS: Mch2Account[] = [
+  { code: '1000', label: 'Caisse', category: '1 - Actifs (Trésorerie)', active: true },
+  { code: '1010', label: 'Compte courant PostFinance', category: '1 - Actifs (Trésorerie)', active: true },
+  { code: '1020', label: 'Banque Cantonale Vaudoise (BCV)', category: '1 - Actifs (Trésorerie)', active: true },
+  { code: '1120', label: 'Impôt anticipé et TVA à récupérer', category: '1 - Actifs (Créances)', active: true },
+  { code: '2000', label: 'Engagements courants (Créanciers)', category: '2 - Passifs (Dettes)', active: true },
+  { code: '2001', label: 'Créanciers fournisseurs', category: '2 - Passifs (Dettes)', active: true },
+  { code: '3010', label: 'Traitements du personnel administratif et technique', category: '3 - Charges de personnel', active: true },
+  { code: '3050', label: 'Cotisations AVS, AI, APG, AC, CAF', category: '3 - Charges de personnel', active: true },
+  { code: '3100', label: 'Fournitures de bureau et matériel administratif', category: '31 - Charges de biens et services', active: true },
+  { code: '3101', label: 'Imprimés, publications et annonces officielles', category: '31 - Charges de biens et services', active: true },
+  { code: '3110', label: 'Achat de mobilier, machines et appareils', category: '31 - Charges de biens et services', active: true },
+  { code: '3111', label: 'Achat de véhicules et engins communaux', category: '31 - Charges de biens et services', active: true },
+  { code: '3113', label: 'Matériel informatique (hardware)', category: '31 - Charges de biens et services', active: true },
+  { code: '3118', label: 'Licences logicielles et abonnements IT', category: '31 - Charges de biens et services', active: true },
+  { code: '3120', label: 'Eau, énergie, chauffage et éclairage public', category: '31 - Charges de biens et services', active: true },
+  { code: '3130', label: 'Prestations de services de tiers', category: '31 - Charges de biens et services', active: true },
+  { code: '3132', label: 'Honoraires de conseillers, experts et géomètres', category: '31 - Charges de biens et services', active: true },
+  { code: '3134', label: 'Primes d’assurances choses et RC', category: '31 - Charges de biens et services', active: true },
+  { code: '3140', label: 'Entretien des terrains et forêts', category: '31 - Charges de biens et services', active: true },
+  { code: '3141', label: 'Entretien des routes et voies de communication', category: '31 - Charges de biens et services', active: true },
+  { code: '3143', label: 'Entretien des réseaux d’eau et d’épuration', category: '31 - Charges de biens et services', active: true },
+  { code: '3144', label: 'Entretien des bâtiments communaux et collèges', category: '31 - Charges de biens et services', active: true },
+  { code: '3151', label: 'Entretien des véhicules, machines et équipements', category: '31 - Charges de biens et services', active: true },
+  { code: '3158', label: 'Maintenance informatique et téléphonie', category: '31 - Charges de biens et services', active: true },
+  { code: '3160', label: 'Loyers et fermages', category: '31 - Charges de biens et services', active: true },
+  { code: '3170', label: 'Frais de réception, représentation et manifestations', category: '31 - Charges de biens et services', active: true },
+  { code: '3180', label: 'Ports, frais postaux et télécommunications', category: '31 - Charges de biens et services', active: true },
+  { code: '3190', label: 'Autres charges de biens et services (déchets, divers)', category: '31 - Charges de biens et services', active: true },
+  { code: '3612', label: 'Dédommagements à des associations intercommunales', category: '36 - Transferts', active: true },
+  { code: '3632', label: 'Subventions aux sociétés locales et culturelles', category: '36 - Transferts', active: true },
+  { code: '5010', label: 'Investissements — Routes et génie civil', category: '5 - Dépenses d’investissement', active: true },
+  { code: '5030', label: 'Investissements — Réseaux d’eau et assainissement', category: '5 - Dépenses d’investissement', active: true },
+  { code: '5040', label: 'Investissements — Bâtiments administratifs et scolaires', category: '5 - Dépenses d’investissement', active: true },
+  { code: '5060', label: 'Investissements — Mobilier, machines et équipements', category: '5 - Dépenses d’investissement', active: true },
+];
