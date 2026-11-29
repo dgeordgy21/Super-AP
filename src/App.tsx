@@ -256,10 +256,13 @@ export default function App() {
         {activeTab === 'workbench' && !pdfBytes && (
           <PdfUploadZone
             communeName={settings.communeName}
+            analysisProvider={settings.analysisProvider}
+            ollamaModel={settings.ollamaModel}
             isAnalyzing={isAnalyzing}
             errorMessage={analyzeError}
             onUploadPdf={handleUploadPdf}
             onLoadDemo={handleLoadDemo}
+            onOpenSettings={() => setActiveTab('settings')}
           />
         )}
 

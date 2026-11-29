@@ -1,20 +1,27 @@
 import React, { useRef, useState } from 'react';
-import { FileUp, Layers, ShieldCheck, FileArchive, Loader2, AlertCircle } from 'lucide-react';
+import { FileUp, Layers, ShieldCheck, FileArchive, Loader2, AlertCircle, Cpu } from 'lucide-react';
+import type { AnalysisProvider } from '../lib/types';
 
 interface PdfUploadZoneProps {
   communeName: string;
+  analysisProvider: AnalysisProvider;
+  ollamaModel: string;
   isAnalyzing: boolean;
   errorMessage: string | null;
   onUploadPdf: (file: File) => void;
   onLoadDemo: () => void;
+  onOpenSettings: () => void;
 }
 
 export function PdfUploadZone({
   communeName,
+  analysisProvider,
+  ollamaModel,
   isAnalyzing,
   errorMessage,
   onUploadPdf,
   onLoadDemo,
+  onOpenSettings,
 }: PdfUploadZoneProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -24,6 +31,13 @@ export function PdfUploadZone({
     const file = files[0];
     onUploadPdf(file);
   };
+
+  const providerLabel =
+    analysisProvider === 'ollama'
+      ? `100 % local · Ollama CPU (${ollamaModel || 'qwen2.5:3b'})`
+      : analysisProvider === 'local_rules'
+        ? '100 % local · Extraction directe QR/texte (sans IA)'
+        : 'Cloud · Gemini API';
 
   return (
     <div className="max-w-[1120px] mx-auto px-4 sm:px-6 py-10">
@@ -39,6 +53,21 @@ export function PdfUploadZone({
           détecte les doublons, prépare les écritures Crésus MCH2 et génère le fichier OPAE XML (ISO 20022
           pain.001) dans une archive ZIP unique.
         </p>
+
+        <div className="mt-4 flex flex-wrap items-center gap-3 text-xs text-slate-700">
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <Cpu className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+            <span>Moteur actif : {providerLabel}</span>
+          </span>
+          <span className="text-slate-300" aria-hidden="true">·</span>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="text-emerald-900 hover:underline font-medium cursor-pointer"
+          >
+            Configurer le moteur local / Ollama CPU
+          </button>
+        </div>
       </div>
 
       {errorMessage && (
@@ -102,7 +131,8 @@ export function PdfUploadZone({
               Déposez un fichier PDF multi-factures ici
             </h2>
             <p className="mt-1.5 text-sm text-slate-500 max-w-lg">
-              Traitement en mémoire uniquement : aucun PDF n’est archivé sur le serveur après votre exportation.
+              Traitement en mémoire uniquement : aucun PDF n’est archivé sur le serveur ni envoyé dans le cloud en
+              mode local.
             </p>
 
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">

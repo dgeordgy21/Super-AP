@@ -22,8 +22,15 @@ import {
   upsertMch2Account,
 } from './server/db';
 import { analyzeMultiInvoicePdfWithGemini } from './server/geminiAnalyzer';
+import {
+  analyzeMultiInvoicePdfWithOllama,
+  checkOllamaStatus,
+  extractPdfPageTexts,
+  pullOllamaModel,
+} from './server/ollamaAnalyzer';
 import { generateDemoBatchBundle, getPdfPageCount, splitPdfByRanges } from './server/pdfUtils';
 import { generateCresusImportTxt } from './src/lib/cresusExport';
+import { parseInvoicesFromPageTexts } from './src/lib/localPdfParser';
 import { generateOpaePain001Xml } from './src/lib/opaeXml';
 import { getInvoiceValidationErrors } from './src/lib/swissValidation';
 import type { CommuneSettings, ExtractedInvoice, Mch2Account } from './src/lib/types';
@@ -62,6 +69,42 @@ app.put('/api/settings', (req, res) => {
     ...body,
   });
   res.json(updated);
+});
+
+app.get('/api/ollama/status', async (req, res) => {
+  try {
+    const settings = getCommuneSettings();
+    const targetUrl =
+      typeof req.query.url === 'string' && req.query.url.trim()
+        ? req.query.url.trim()
+        : settings.ollamaUrl;
+    const status = await checkOllamaStatus(targetUrl);
+    res.json(status);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'URL Ollama invalide.';
+    res.status(400).json({ reachable: false, url: '', models: [], error: message });
+  }
+});
+
+app.post('/api/ollama/pull', async (req, res) => {
+  try {
+    const settings = getCommuneSettings();
+    const targetUrl =
+      typeof req.body?.url === 'string' && req.body.url.trim()
+        ? req.body.url.trim()
+        : settings.ollamaUrl;
+    const model =
+      typeof req.body?.model === 'string' && req.body.model.trim()
+        ? req.body.model.trim()
+        : settings.ollamaModel;
+
+    const result = await pullOllamaModel(targetUrl, model);
+    const status = await checkOllamaStatus(targetUrl);
+    res.json({ ...result, models: status.models });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Échec du téléchargement du modèle Ollama.';
+    res.status(500).json({ error: message });
+  }
 });
 
 app.get('/api/accounts', (_req, res) => {
@@ -147,19 +190,47 @@ app.post('/api/invoices/analyze', upload.single('pdf'), async (req, res) => {
     const mch2Accounts = listMch2Accounts();
     const supplierRules = listSupplierRules();
 
-    const extracted = await analyzeMultiInvoicePdfWithGemini({
-      pdfBuffer: req.file.buffer,
-      totalPages,
-      settings,
-      mch2Accounts,
-      supplierRules,
-    });
+    let extracted: ExtractedInvoice[];
+    if (settings.analysisProvider === 'gemini') {
+      extracted = await analyzeMultiInvoicePdfWithGemini({
+        pdfBuffer: req.file.buffer,
+        totalPages,
+        settings,
+        mch2Accounts,
+        supplierRules,
+      });
+    } else if (settings.analysisProvider === 'local_rules') {
+      const pages = await extractPdfPageTexts(req.file.buffer);
+      const totalChars = pages.reduce((sum, p) => sum + p.text.trim().length, 0);
+      if (totalChars < 20) {
+        res.status(422).json({
+          error:
+            "Ce PDF est une image scannée sans couche texte. Passez-le par un outil OCR local (ex. OCRmyPDF) ou utilisez un PDF numérique natif.",
+        });
+        return;
+      }
+      extracted = parseInvoicesFromPageTexts({
+        pages,
+        settings,
+        mch2Accounts,
+        supplierRules,
+      });
+    } else {
+      extracted = await analyzeMultiInvoicePdfWithOllama({
+        pdfBuffer: req.file.buffer,
+        totalPages,
+        settings,
+        mch2Accounts,
+        supplierRules,
+      });
+    }
 
     const checkedInvoices = detectDuplicatesForBatch(extracted);
 
     res.json({
       filename: req.file.originalname,
       totalPages,
+      provider: settings.analysisProvider,
       invoices: checkedInvoices,
     });
   } catch (err) {

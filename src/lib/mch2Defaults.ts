@@ -12,6 +12,9 @@ export const DEFAULT_COMMUNE_SETTINGS: CommuneSettings = {
   cresusDateFormat: 'DD.MM.YYYY',
   cresusIncludeHeader: false,
   fiscalYear: 2026,
+  analysisProvider: 'ollama',
+  ollamaUrl: 'http://localhost:11434',
+  ollamaModel: 'qwen2.5:3b',
 };
 
 /**

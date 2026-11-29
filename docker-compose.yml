@@ -1,14 +1,34 @@
 services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: bourse-vaud-ollama
+    restart: unless-stopped
+    # Mode CPU uniquement (aucun GPU requis)
+    environment:
+      - OLLAMA_NUM_PARALLEL=1
+      - OLLAMA_KEEP_ALIVE=10m
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+
   bourse-vaud:
     build: .
     container_name: bourse-vaud-factures
     restart: unless-stopped
+    depends_on:
+      - ollama
     ports:
       - "3000:3000"
     environment:
       - NODE_ENV=production
       - PORT=3000
       - DB_PATH=/app/data/boursier.db
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - AI_PROVIDER=ollama
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - OLLAMA_MODEL=qwen2.5:3b
     volumes:
       - ./data:/app/data
+
+volumes:
+  ollama_models:

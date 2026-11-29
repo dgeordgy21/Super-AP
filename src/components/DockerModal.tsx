@@ -21,7 +21,7 @@ export function DockerModal({ isOpen, onClose }: DockerModalProps) {
           <div className="flex items-center gap-2">
             <Container className="w-4 h-4 text-emerald-900" aria-hidden="true" />
             <h2 id="docker-modal-title" className="font-display text-base font-bold text-slate-900">
-              Déploiement en conteneur Docker (Bourse communale)
+              Déploiement 100 % local en Docker avec Ollama (CPU uniquement)
             </h2>
           </div>
           <button
@@ -36,34 +36,44 @@ export function DockerModal({ isOpen, onClose }: DockerModalProps) {
 
         <div className="p-5 space-y-4 text-sm text-slate-700">
           <p>
-            Cette application est prête à fonctionner sur votre serveur communal ou poste local via{' '}
-            <span className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">Dockerfile</span> et{' '}
-            <span className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">docker-compose.yml</span>.
+            Le fichier <span className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">docker-compose.yml</span>{' '}
+            démarre l’application et un conteneur <strong>Ollama CPU uniquement</strong> (sans carte graphique et
+            sans aucune connexion cloud).
           </p>
 
           <div className="space-y-1.5">
-            <p className="text-xs font-semibold text-slate-900">1. Lancer le conteneur</p>
+            <p className="text-xs font-semibold text-slate-900">1. Démarrer l’application + Ollama CPU</p>
             <pre className="p-3 bg-slate-900 text-slate-100 rounded-md text-xs font-mono overflow-x-auto">
-{`export GEMINI_API_KEY="votre_cle_api"
-docker compose up -d --build`}
+{`docker compose up -d --build`}
             </pre>
           </div>
 
           <div className="space-y-1.5">
-            <p className="text-xs font-semibold text-slate-900">2. Confidentialité &amp; Persistance</p>
+            <p className="text-xs font-semibold text-slate-900">
+              2. Installer un modèle léger adapté au CPU (une seule fois)
+            </p>
+            <pre className="p-3 bg-slate-900 text-slate-100 rounded-md text-xs font-mono overflow-x-auto">
+{`docker exec -it bourse-vaud-ollama ollama pull qwen2.5:3b`}
+            </pre>
+            <p className="text-xs text-slate-500">
+              Alternative sans modèle IA : choisissez <strong>Extraction directe QR/texte (sans IA)</strong> dans
+              Paramètres &amp; MCH2 pour traiter vos factures instantanément sans Ollama.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="text-xs font-semibold text-slate-900">3. Confidentialité &amp; Persistance</p>
             <ul className="list-disc pl-5 text-xs text-slate-600 space-y-1">
               <li>
-                <strong>Zéro stockage PDF :</strong> Les PDF importés restent uniquement en mémoire vive durant
-                la session de travail et ne sont jamais enregistrés sur disque.
+                <strong>100 % local :</strong> Vos factures restent strictement sur votre serveur ou PC communal.
               </li>
               <li>
-                <strong>Base SQLite légère :</strong> Le volume{' '}
-                <span className="font-mono">/app/data/boursier.db</span> conserve uniquement les paramètres
-                communaux, votre plan comptable MCH2 et les empreintes anti-doublons.
+                <strong>Zéro stockage PDF :</strong> Les PDF importés restent en mémoire vive durant la session et
+                sont oubliés dès l’export ZIP.
               </li>
               <li>
-                <strong>Accès web :</strong> Interface accessible sur{' '}
-                <span className="font-mono">http://localhost:3000</span>.
+                <strong>Volumes Docker :</strong> <span className="font-mono">/app/data/boursier.db</span>{' '}
+                (paramètres + doublons) et <span className="font-mono">ollama_models</span> (modèle CPU).
               </li>
             </ul>
           </div>

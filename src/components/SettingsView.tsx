@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Plus, Trash2, Search } from 'lucide-react';
+import { Check, Plus, Trash2, Search, Cpu, RefreshCw, Download } from 'lucide-react';
 import { validateIban } from '../lib/swissValidation';
-import type { CommuneSettings, Mch2Account } from '../lib/types';
+import type { AnalysisProvider, CommuneSettings, Mch2Account } from '../lib/types';
 
 interface SettingsViewProps {
   settings: CommuneSettings;
@@ -10,6 +10,12 @@ interface SettingsViewProps {
   onAddAccount: (acc: Mch2Account) => Promise<void>;
   onDeleteAccount: (code: string) => Promise<void>;
 }
+
+const RECOMMENDED_CPU_MODELS = [
+  { name: 'qwen2.5:3b', hint: 'Rapide CPU · ~1.9 Go RAM (recommandé)' },
+  { name: 'llama3.2:3b', hint: 'Léger CPU · ~2.0 Go RAM' },
+  { name: 'mistral:7b', hint: 'Précis français · ~4.1 Go RAM' },
+];
 
 export function SettingsView({
   settings,
@@ -22,6 +28,14 @@ export function SettingsView({
   const [saving, setSaving] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+
+  const [ollamaChecking, setOllamaChecking] = useState(false);
+  const [ollamaPulling, setOllamaPulling] = useState(false);
+  const [ollamaStatus, setOllamaStatus] = useState<{
+    reachable: boolean;
+    models: Array<{ name: string; sizeMb: number }>;
+    message: string;
+  } | null>(null);
 
   const [accountQuery, setAccountQuery] = useState('');
   const [newCode, setNewCode] = useState('');
@@ -60,6 +74,63 @@ export function SettingsView({
     });
     setNewCode('');
     setNewLabel('');
+  };
+
+  const handleTestOllama = async () => {
+    setOllamaChecking(true);
+    try {
+      const res = await fetch(`/api/ollama/status?url=${encodeURIComponent(form.ollamaUrl)}`);
+      const data = (await res.json()) as {
+        reachable: boolean;
+        models?: Array<{ name: string; sizeMb: number }>;
+        error?: string;
+      };
+      setOllamaStatus({
+        reachable: Boolean(data.reachable),
+        models: data.models || [],
+        message: data.reachable
+          ? `Ollama joignable (${(data.models || []).length} modèle(s) installé(s)).`
+          : data.error || 'Serveur Ollama non joignable.',
+      });
+    } catch {
+      setOllamaStatus({
+        reachable: false,
+        models: [],
+        message: 'Erreur lors du test de connexion à Ollama.',
+      });
+    } finally {
+      setOllamaChecking(false);
+    }
+  };
+
+  const handlePullOllama = async () => {
+    setOllamaPulling(true);
+    try {
+      const res = await fetch('/api/ollama/pull', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: form.ollamaUrl, model: form.ollamaModel }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        models?: Array<{ name: string; sizeMb: number }>;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(data.error || 'Échec du téléchargement');
+      setOllamaStatus({
+        reachable: true,
+        models: data.models || [],
+        message: `Modèle "${form.ollamaModel}" installé et prêt sur votre machine.`,
+      });
+    } catch (err) {
+      setOllamaStatus({
+        reachable: false,
+        models: ollamaStatus?.models || [],
+        message: err instanceof Error ? err.message : 'Erreur lors du téléchargement du modèle.',
+      });
+    } finally {
+      setOllamaPulling(false);
+    }
   };
 
   const filteredAccounts = accounts.filter((acc) => {
@@ -267,6 +338,161 @@ export function SettingsView({
               <span>Inclure une ligne d’en-tête (Date, Débit, Crédit, Pièce, Libellé, Montant)</span>
             </label>
           </div>
+        </div>
+
+        {/* Moteur d'analyse PDF : 100 % Local / Ollama CPU */}
+        <div className="pt-5 border-t border-slate-200 space-y-4">
+          <div className="flex items-start gap-2.5">
+            <Cpu className="w-4 h-4 text-emerald-900 mt-1 shrink-0" aria-hidden="true" />
+            <div>
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                Moteur d’analyse des factures (100 % local / Ollama CPU)
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                En mode local, aucune donnée comptable ni facture n’est transmise vers un service externe.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3" role="radiogroup" aria-label="Moteur d’analyse PDF">
+            {[
+              {
+                id: 'ollama' as AnalysisProvider,
+                title: 'Ollama CPU (100 % local)',
+                desc: 'Analyse intelligente par modèle local (ex. qwen2.5:3b) dans votre conteneur Docker.',
+              },
+              {
+                id: 'local_rules' as AnalysisProvider,
+                title: 'Extraction directe sans IA',
+                desc: 'Lecture instantanée des QR-factures et textes PDF sans modèle IA ni carte graphique.',
+              },
+              {
+                id: 'gemini' as AnalysisProvider,
+                title: 'Gemini API (Cloud)',
+                desc: 'Optionnel : utile uniquement pour des scans image sans couche texte.',
+              },
+            ].map((opt) => {
+              const selected = form.analysisProvider === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => setForm({ ...form, analysisProvider: opt.id })}
+                  className={`text-left p-3.5 rounded-md border transition-colors cursor-pointer ${
+                    selected
+                      ? 'border-emerald-900 bg-emerald-50/60'
+                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                  }`}
+                >
+                  <p className="text-sm font-semibold text-slate-900">{opt.title}</p>
+                  <p className="text-xs text-slate-600 mt-1 leading-relaxed">{opt.desc}</p>
+                </button>
+              );
+            })}
+          </div>
+
+          {form.analysisProvider === 'ollama' && (
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-md space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="cfg-ollama-url" className="block text-xs font-medium text-slate-700 mb-1">
+                    URL du serveur Ollama local
+                  </label>
+                  <input
+                    id="cfg-ollama-url"
+                    type="text"
+                    value={form.ollamaUrl}
+                    onChange={(e) => setForm({ ...form, ollamaUrl: e.target.value })}
+                    placeholder="http://localhost:11434 ou http://ollama:11434"
+                    className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-800/30 focus:border-emerald-800"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="cfg-ollama-model" className="block text-xs font-medium text-slate-700 mb-1">
+                    Modèle Ollama (CPU uniquement)
+                  </label>
+                  <input
+                    id="cfg-ollama-model"
+                    type="text"
+                    value={form.ollamaModel}
+                    onChange={(e) => setForm({ ...form, ollamaModel: e.target.value })}
+                    placeholder="qwen2.5:3b"
+                    className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-800/30 focus:border-emerald-800"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-slate-600">Modèles CPU conseillés :</span>
+                {RECOMMENDED_CPU_MODELS.map((m) => (
+                  <button
+                    key={m.name}
+                    type="button"
+                    title={m.hint}
+                    onClick={() => setForm({ ...form, ollamaModel: m.name })}
+                    className={`px-2.5 py-1 text-xs font-mono rounded border cursor-pointer ${
+                      form.ollamaModel === m.name
+                        ? 'bg-emerald-900 text-white border-emerald-900'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    {m.name}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={ollamaChecking}
+                  onClick={handleTestOllama}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-md cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${ollamaChecking ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <span>Tester la connexion Ollama</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={ollamaPulling}
+                  onClick={handlePullOllama}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-800 hover:bg-slate-900 disabled:opacity-50 rounded-md cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{ollamaPulling ? 'Téléchargement en cours…' : `Installer "${form.ollamaModel}" sur Ollama`}</span>
+                </button>
+              </div>
+
+              {ollamaStatus && (
+                <div
+                  className={`p-3 rounded border text-xs ${
+                    ollamaStatus.reachable
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-amber-50 border-amber-200 text-amber-900'
+                  }`}
+                >
+                  <p className="font-medium">{ollamaStatus.message}</p>
+                  {ollamaStatus.models.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {ollamaStatus.models.map((m) => (
+                        <button
+                          key={m.name}
+                          type="button"
+                          onClick={() => setForm({ ...form, ollamaModel: m.name })}
+                          className="px-2 py-0.5 font-mono bg-white border border-emerald-300 rounded text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                        >
+                          {m.name} ({m.sizeMb} Mo)
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">

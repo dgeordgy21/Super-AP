@@ -6,6 +6,8 @@ export type CresusSeparator = 'tab' | 'semicolon';
 
 export type CresusDateFormat = 'DD.MM.YYYY' | 'DD/MM/YYYY' | 'YYYY-MM-DD';
 
+export type AnalysisProvider = 'ollama' | 'local_rules' | 'gemini';
+
 export interface CommuneSettings {
   communeName: string;
   street: string;
@@ -18,6 +20,9 @@ export interface CommuneSettings {
   cresusDateFormat: CresusDateFormat;
   cresusIncludeHeader: boolean;
   fiscalYear: number;
+  analysisProvider: AnalysisProvider;
+  ollamaUrl: string;
+  ollamaModel: string;
 }
 
 export interface Mch2Account {

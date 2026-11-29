@@ -42,7 +42,10 @@ export function getDb(): Database.Database {
       cresus_separator TEXT NOT NULL,
       cresus_date_format TEXT NOT NULL,
       cresus_include_header INTEGER NOT NULL DEFAULT 0,
-      fiscal_year INTEGER NOT NULL
+      fiscal_year INTEGER NOT NULL,
+      analysis_provider TEXT NOT NULL DEFAULT 'ollama',
+      ollama_url TEXT NOT NULL DEFAULT 'http://localhost:11434',
+      ollama_model TEXT NOT NULL DEFAULT 'qwen2.5:3b'
     );
 
     CREATE TABLE IF NOT EXISTS mch2_accounts (
@@ -82,6 +85,26 @@ export function getDb(): Database.Database {
     CREATE INDEX IF NOT EXISTS idx_processed_sec_fp ON processed_invoices(secondary_fingerprint);
   `);
 
+  // Migration sécurisée si la base SQLite existait déjà avant l'ajout des colonnes locales
+  const cols = db.prepare('PRAGMA table_info(commune_settings)').all() as Array<{ name: string }>;
+  const colNames = new Set(cols.map((c) => c.name));
+  if (!colNames.has('analysis_provider')) {
+    db.exec("ALTER TABLE commune_settings ADD COLUMN analysis_provider TEXT NOT NULL DEFAULT 'ollama'");
+  }
+  if (!colNames.has('ollama_url')) {
+    db.exec("ALTER TABLE commune_settings ADD COLUMN ollama_url TEXT NOT NULL DEFAULT 'http://localhost:11434'");
+  }
+  if (!colNames.has('ollama_model')) {
+    db.exec("ALTER TABLE commune_settings ADD COLUMN ollama_model TEXT NOT NULL DEFAULT 'qwen2.5:3b'");
+  }
+
+  const envProvider =
+    process.env.AI_PROVIDER === 'local_rules' || process.env.AI_PROVIDER === 'gemini'
+      ? process.env.AI_PROVIDER
+      : DEFAULT_COMMUNE_SETTINGS.analysisProvider;
+  const envOllamaUrl = process.env.OLLAMA_BASE_URL || DEFAULT_COMMUNE_SETTINGS.ollamaUrl;
+  const envOllamaModel = process.env.OLLAMA_MODEL || DEFAULT_COMMUNE_SETTINGS.ollamaModel;
+
   // Initialiser les paramètres communaux par défaut si absents
   const existingSettings = db.prepare('SELECT id FROM commune_settings WHERE id = 1').get();
   if (!existingSettings) {
@@ -89,8 +112,8 @@ export function getDb(): Database.Database {
       INSERT INTO commune_settings (
         id, commune_name, street, postal_code, city, iban, bic,
         default_credit_account, cresus_separator, cresus_date_format,
-        cresus_include_header, fiscal_year
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        cresus_include_header, fiscal_year, analysis_provider, ollama_url, ollama_model
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       1,
       DEFAULT_COMMUNE_SETTINGS.communeName,
@@ -104,6 +127,9 @@ export function getDb(): Database.Database {
       DEFAULT_COMMUNE_SETTINGS.cresusDateFormat,
       DEFAULT_COMMUNE_SETTINGS.cresusIncludeHeader ? 1 : 0,
       DEFAULT_COMMUNE_SETTINGS.fiscalYear,
+      envProvider,
+      envOllamaUrl,
+      envOllamaModel,
     );
   } else {
     db.prepare('UPDATE commune_settings SET iban = ? WHERE id = 1 AND iban = ?').run(
@@ -170,6 +196,10 @@ export function getDb(): Database.Database {
 export function getCommuneSettings(): CommuneSettings {
   const db = getDb();
   const row = db.prepare('SELECT * FROM commune_settings WHERE id = 1').get() as Record<string, unknown>;
+  const providerRaw = String(row.analysis_provider || 'ollama');
+  const analysisProvider =
+    providerRaw === 'local_rules' || providerRaw === 'gemini' ? providerRaw : 'ollama';
+
   return {
     communeName: String(row.commune_name),
     street: String(row.street),
@@ -185,11 +215,19 @@ export function getCommuneSettings(): CommuneSettings {
         : 'DD.MM.YYYY',
     cresusIncludeHeader: Boolean(row.cresus_include_header),
     fiscalYear: Number(row.fiscal_year),
+    analysisProvider,
+    ollamaUrl: String(row.ollama_url || process.env.OLLAMA_BASE_URL || DEFAULT_COMMUNE_SETTINGS.ollamaUrl),
+    ollamaModel: String(row.ollama_model || process.env.OLLAMA_MODEL || DEFAULT_COMMUNE_SETTINGS.ollamaModel),
   };
 }
 
 export function updateCommuneSettings(settings: CommuneSettings): CommuneSettings {
   const db = getDb();
+  const analysisProvider =
+    settings.analysisProvider === 'local_rules' || settings.analysisProvider === 'gemini'
+      ? settings.analysisProvider
+      : 'ollama';
+
   db.prepare(`
     UPDATE commune_settings SET
       commune_name = ?,
@@ -202,7 +240,10 @@ export function updateCommuneSettings(settings: CommuneSettings): CommuneSetting
       cresus_separator = ?,
       cresus_date_format = ?,
       cresus_include_header = ?,
-      fiscal_year = ?
+      fiscal_year = ?,
+      analysis_provider = ?,
+      ollama_url = ?,
+      ollama_model = ?
     WHERE id = 1
   `).run(
     settings.communeName.trim(),
@@ -216,6 +257,9 @@ export function updateCommuneSettings(settings: CommuneSettings): CommuneSetting
     settings.cresusDateFormat,
     settings.cresusIncludeHeader ? 1 : 0,
     Number(settings.fiscalYear) || 2026,
+    analysisProvider,
+    (settings.ollamaUrl || DEFAULT_COMMUNE_SETTINGS.ollamaUrl).trim().replace(/\/+$/, ''),
+    (settings.ollamaModel || DEFAULT_COMMUNE_SETTINGS.ollamaModel).trim(),
   );
   return getCommuneSettings();
 }
