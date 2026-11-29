@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
   extractPaymentReferenceFromText,
@@ -39,9 +42,20 @@ export function validateOllamaBaseUrl(rawUrl: string): string {
 }
 
 export async function extractPdfPageTexts(pdfBuffer: Buffer): Promise<PageText[]> {
+  const pdfjsDir = path.resolve(process.cwd(), 'node_modules', 'pdfjs-dist');
+  const toAssetUrl = (folder: string) => {
+    const p = path.join(pdfjsDir, folder);
+    return fs.existsSync(p) ? `${pathToFileURL(p).href}/` : undefined;
+  };
+
   const doc = await pdfjs.getDocument({
     data: new Uint8Array(pdfBuffer),
     verbosity: 0,
+    cMapUrl: toAssetUrl('cmaps'),
+    cMapPacked: true,
+    standardFontDataUrl: toAssetUrl('standard_fonts'),
+    wasmUrl: toAssetUrl('wasm'),
+    iccUrl: toAssetUrl('iccs'),
   }).promise;
 
   const pages: PageText[] = [];

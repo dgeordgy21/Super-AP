@@ -22,7 +22,7 @@ import {
   upsertMch2Account,
 } from './server/db';
 import { analyzeMultiInvoicePdfWithGemini } from './server/geminiAnalyzer';
-import { extractPdfPagesWithLocalOcr } from './server/ocrUtils';
+import { extractPdfPagesWithLocalOcr, renderSinglePdfPageToPng } from './server/ocrUtils';
 import {
   analyzeMultiInvoicePdfWithOllama,
   checkOllamaStatus,
@@ -48,6 +48,15 @@ const upload = multer({
     fileSize: 50 * 1024 * 1024, // 50 Mo max
   },
 });
+
+// Servir localement les ressources PDF.js (WASM JBIG2/JPEG2000, CMaps, polices standard) pour un rendu 100 % hors-ligne
+const pdfjsDistDir = path.resolve(process.cwd(), 'node_modules', 'pdfjs-dist');
+for (const folder of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) {
+  const folderPath = path.join(pdfjsDistDir, folder);
+  if (fs.existsSync(folderPath)) {
+    app.use(`/pdfjs/${folder}`, express.static(folderPath));
+  }
+}
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, geminiConfigured: Boolean(process.env.GEMINI_API_KEY) });
@@ -238,6 +247,23 @@ app.post('/api/invoices/analyze', upload.single('pdf'), async (req, res) => {
     const message = err instanceof Error ? err.message : "Erreur lors de l'analyse du PDF.";
     const status = message.includes('GEMINI_API_KEY') ? 503 : 500;
     res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/pdf/render-page', upload.single('pdf'), async (req, res) => {
+  try {
+    if (!req.file) {
+      res.status(400).json({ error: 'Aucun fichier PDF fourni.' });
+      return;
+    }
+    const pageNum = Number(req.body?.page || req.query?.page || 1);
+    const pngBuffer = await renderSinglePdfPageToPng(req.file.buffer, pageNum);
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(pngBuffer);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Erreur de rendu de la page PDF.';
+    res.status(500).json({ error: message });
   }
 });
 

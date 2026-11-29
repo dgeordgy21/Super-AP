@@ -119,6 +119,56 @@ async function renderPdfPagesToPngFiles(
   return pageFiles;
 }
 
+export async function renderSinglePdfPageToPng(
+  pdfBuffer: Buffer,
+  pageNumber: number,
+): Promise<Buffer> {
+  const safePage = Math.max(1, Math.floor(pageNumber));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bourse-render-'));
+  try {
+    const pdfPath = path.join(tmpDir, 'input.pdf');
+    fs.writeFileSync(pdfPath, pdfBuffer);
+
+    const outPng = path.join(tmpDir, 'out.png');
+    const hasPdftoppm = await commandExists('pdftoppm');
+    if (hasPdftoppm) {
+      const prefix = path.join(tmpDir, 'out');
+      await execFileAsync(
+        'pdftoppm',
+        ['-png', '-r', '150', '-f', String(safePage), '-l', String(safePage), '-singlefile', pdfPath, prefix],
+        { timeout: 30_000 },
+      );
+    } else {
+      const hasGs = await commandExists('gs');
+      if (!hasGs) {
+        throw new Error('Aucun moteur de rendu PDF serveur disponible (poppler-utils / Ghostscript).');
+      }
+      await execFileAsync(
+        'gs',
+        [
+          '-q',
+          '-dNOPAUSE',
+          '-dBATCH',
+          '-sDEVICE=png16m',
+          '-r150',
+          `-dFirstPage=${safePage}`,
+          `-dLastPage=${safePage}`,
+          `-sOutputFile=${outPng}`,
+          pdfPath,
+        ],
+        { timeout: 30_000 },
+      );
+    }
+
+    if (!fs.existsSync(outPng)) {
+      throw new Error(`Impossible de rendre la page ${safePage} du PDF.`);
+    }
+    return fs.readFileSync(outPng);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
 async function runNativeTesseract(imagePath: string): Promise<string> {
   const attempts = [
     [imagePath, 'stdout', '-l', 'fra+deu', '--psm', '6'],

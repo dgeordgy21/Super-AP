@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Image as ImageIcon, ZoomIn, ZoomOut } from 'lucide-react';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -20,6 +20,9 @@ export function PdfPageViewer({ pdfBytes, pageStart, pageEnd, totalPages }: PdfP
   const [containerWidth, setContainerWidth] = useState(440);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
+  const [serverImageMode, setServerImageMode] = useState(false);
+  const [serverImageUrl, setServerImageUrl] = useState<string | null>(null);
+  const [serverImageLoading, setServerImageLoading] = useState(false);
 
   useEffect(() => {
     setCurrentPage(pageStart);
@@ -40,6 +43,7 @@ export function PdfPageViewer({ pdfBytes, pageStart, pageEnd, totalPages }: PdfP
 
   useEffect(() => {
     let cancelled = false;
+    let activeLoadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
     if (!pdfBytes) {
       setPdfDoc(null);
       return;
@@ -50,7 +54,16 @@ export function PdfPageViewer({ pdfBytes, pageStart, pageEnd, totalPages }: PdfP
         setRenderError(null);
         // Copier les octets car pdf.js peut détacher le buffer transféré au worker
         const copy = new Uint8Array(pdfBytes);
-        const loadingTask = pdfjsLib.getDocument({ data: copy });
+        const loadingTask = pdfjsLib.getDocument({
+          data: copy,
+          cMapUrl: '/pdfjs/cmaps/',
+          cMapPacked: true,
+          standardFontDataUrl: '/pdfjs/standard_fonts/',
+          wasmUrl: '/pdfjs/wasm/',
+          iccUrl: '/pdfjs/iccs/',
+          disableFontFace: true,
+        });
+        activeLoadingTask = loadingTask;
         const doc = await loadingTask.promise;
         if (!cancelled) {
           setPdfDoc(doc);
@@ -58,6 +71,7 @@ export function PdfPageViewer({ pdfBytes, pageStart, pageEnd, totalPages }: PdfP
       } catch (err) {
         if (!cancelled) {
           setRenderError(err instanceof Error ? err.message : 'Erreur de lecture du PDF');
+          setServerImageMode(true);
         }
       }
     };
@@ -65,10 +79,14 @@ export function PdfPageViewer({ pdfBytes, pageStart, pageEnd, totalPages }: PdfP
     loadDoc();
     return () => {
       cancelled = true;
+      if (activeLoadingTask) {
+        void activeLoadingTask.destroy();
+      }
     };
   }, [pdfBytes]);
 
   useEffect(() => {
+    if (serverImageMode) return;
     let cancelled = false;
     let renderTask: pdfjsLib.RenderTask | null = null;
 
@@ -95,13 +113,16 @@ export function PdfPageViewer({ pdfBytes, pageStart, pageEnd, totalPages }: PdfP
         canvas.style.width = `${Math.floor(viewport.width)}px`;
         canvas.style.height = `${Math.floor(viewport.height)}px`;
 
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+
         const transform = outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
 
         renderTask = page.render({
-          canvasContext: context,
           canvas,
           viewport,
           transform,
+          background: '#ffffff',
         });
         await renderTask.promise;
       } catch (err) {
@@ -118,7 +139,58 @@ export function PdfPageViewer({ pdfBytes, pageStart, pageEnd, totalPages }: PdfP
         renderTask.cancel();
       }
     };
-  }, [pdfDoc, currentPage, zoomFactor, containerWidth]);
+  }, [pdfDoc, currentPage, zoomFactor, containerWidth, serverImageMode]);
+
+  useEffect(() => {
+    if (!serverImageMode || !pdfBytes) {
+      setServerImageUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      return;
+    }
+
+    let cancelled = false;
+    const ctrl = new AbortController();
+    const fetchPagePng = async () => {
+      setServerImageLoading(true);
+      setRenderError(null);
+      try {
+        const fd = new FormData();
+        const safeCopy = new Uint8Array(pdfBytes);
+        fd.append('pdf', new Blob([safeCopy], { type: 'application/pdf' }), 'preview.pdf');
+        fd.append('page', String(currentPage));
+
+        const res = await fetch('/api/pdf/render-page', {
+          method: 'POST',
+          body: fd,
+          signal: ctrl.signal,
+        });
+        if (!res.ok) {
+          throw new Error('Rendu image impossible');
+        }
+        const blob = await res.blob();
+        if (cancelled) return;
+        const url = URL.createObjectURL(blob);
+        setServerImageUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return url;
+        });
+      } catch (err) {
+        if (!cancelled && (err as { name?: string })?.name !== 'AbortError') {
+          setRenderError(err instanceof Error ? err.message : 'Erreur de rendu image.');
+        }
+      } finally {
+        if (!cancelled) setServerImageLoading(false);
+      }
+    };
+
+    fetchPagePng();
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+    };
+  }, [serverImageMode, pdfBytes, currentPage]);
 
   const safeStart = Math.max(1, pageStart);
   const safeEnd = Math.max(safeStart, Math.min(totalPages || 1, pageEnd));
@@ -170,6 +242,20 @@ export function PdfPageViewer({ pdfBytes, pageStart, pageEnd, totalPages }: PdfP
           >
             <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
+          <button
+            type="button"
+            title={serverImageMode ? 'Revenir au rendu PDF navigateur' : 'Forcer le rendu image haute compatibilité'}
+            aria-label="Basculer le mode d’affichage PDF"
+            onClick={() => setServerImageMode((m) => !m)}
+            className={`ml-1 inline-flex items-center gap-1 px-2 py-1 text-xs rounded border cursor-pointer ${
+              serverImageMode
+                ? 'bg-emerald-900 text-white border-emerald-900'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden xl:inline">{serverImageMode ? 'Image' : 'HD'}</span>
+          </button>
         </div>
       </div>
 
@@ -181,6 +267,17 @@ export function PdfPageViewer({ pdfBytes, pageStart, pageEnd, totalPages }: PdfP
           <div className="p-4 text-sm text-red-700 bg-red-50 border border-red-200 rounded-md">
             {renderError}
           </div>
+        ) : serverImageMode ? (
+          serverImageLoading ? (
+            <div className="p-8 text-xs text-slate-500">Rendu image de la page en cours…</div>
+          ) : serverImageUrl ? (
+            <img
+              src={serverImageUrl}
+              alt={`Aperçu de la page ${currentPage}`}
+              style={{ width: `${Math.floor(containerWidth * zoomFactor)}px` }}
+              className="bg-white border border-slate-300 shadow-xs max-w-none h-auto"
+            />
+          ) : null
         ) : (
           <canvas
             ref={canvasRef}
