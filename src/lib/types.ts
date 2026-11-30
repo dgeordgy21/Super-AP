@@ -6,7 +6,7 @@ export type CresusSeparator = 'tab' | 'semicolon';
 
 export type CresusDateFormat = 'DD.MM.YYYY' | 'DD/MM/YYYY' | 'YYYY-MM-DD';
 
-export type AnalysisProvider = 'ollama' | 'local_rules' | 'gemini';
+export type AnalysisProvider = 'ollama' | 'local_rules';
 
 export interface CommuneSettings {
   communeName: string;
@@ -54,13 +54,11 @@ export interface ExtractedInvoice {
   referenceType: PaymentReferenceType;
   paymentReference: string;
   invoiceNumber: string;
-  invoiceDate: string; // YYYY-MM-DD
+  invoiceDate: string; // YYYY-MM-DD (correspond à la date de paiement / comptable)
   dueDate: string; // YYYY-MM-DD
-  executionDate: string; // YYYY-MM-DD
+  executionDate: string; // YYYY-MM-DD (correspond à la date de paiement OPAE)
   amount: number;
   currency: 'CHF' | 'EUR';
-  vatRate: number | null;
-  vatAmount: number | null;
   description: string;
   debitAccount: string;
   creditAccount: string;
@@ -84,6 +82,23 @@ export interface ProcessedInvoiceRecord {
   debitAccount: string;
   creditAccount: string;
   description: string;
+  cresusLabel?: string;
   processedAt: string;
   batchRef: string;
+}
+
+export interface AnalyzeProgressEvent {
+  type: 'progress' | 'result' | 'error';
+  percent?: number;
+  step?: string;
+  detail?: string;
+  timestamp?: string;
+  error?: string;
+  payload?: {
+    filename: string;
+    totalPages: number;
+    provider: AnalysisProvider;
+    paymentDate: string;
+    invoices: ExtractedInvoice[];
+  };
 }

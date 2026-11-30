@@ -53,6 +53,7 @@ test('parseInvoicesFromPageTexts groups multi-page invoice and extracts Swiss QR
     settings: DEFAULT_COMMUNE_SETTINGS,
     mch2Accounts: DEFAULT_MCH2_ACCOUNTS,
     supplierRules: [],
+    paymentDate: '2026-12-05',
   });
 
   assert.equal(invoices.length, 2);
@@ -63,14 +64,20 @@ test('parseInvoicesFromPageTexts groups multi-page invoice and extracts Swiss QR
   assert.equal(invoices[0].referenceType, 'QRR');
   assert.equal(invoices[0].paymentReference, qrr1);
   assert.equal(invoices[0].invoiceNumber, 'RE-2026-8841');
+  assert.equal(invoices[0].invoiceDate, '2026-12-05');
+  assert.equal(invoices[0].executionDate, '2026-12-05');
   assert.equal(invoices[0].amount, 1845.6);
   assert.equal(invoices[0].debitAccount, '3120');
+  assert.ok(invoices[0].cresusLabel.includes('ROMANDE ENERGIE SA -'));
 
   assert.equal(invoices[1].pageStart, 3);
   assert.equal(invoices[1].pageEnd, 3);
   assert.equal(invoices[1].supplierIban, 'CH9300762011623852957');
   assert.equal(invoices[1].referenceType, 'SCOR');
   assert.equal(invoices[1].paymentReference, 'RF18539007547034');
+  assert.equal(invoices[1].invoiceDate, '2026-12-05');
+  assert.equal(invoices[1].executionDate, '2026-12-05');
   assert.equal(invoices[1].amount, 942.5);
   assert.equal(invoices[1].debitAccount, '3151');
+  assert.ok(invoices[1].cresusLabel.includes('GARAGE DU LEMAN SARL -'));
 });

@@ -53,10 +53,10 @@ export function DockerModal({ isOpen, onClose }: DockerModalProps) {
               2. Installer un modèle léger adapté au CPU (une seule fois)
             </p>
             <pre className="p-3 bg-slate-900 text-slate-100 rounded-md text-xs font-mono overflow-x-auto">
-{`docker exec -it bourse-vaud-ollama ollama pull qwen2.5:3b`}
+{`docker exec -it bourse-vaud-ollama ollama pull qwen2.5:1.5b`}
             </pre>
             <p className="text-xs text-slate-500">
-              Alternative sans modèle IA : choisissez <strong>Extraction directe QR/texte (sans IA)</strong> dans
+              Alternative sans modèle IA : choisissez <strong>OCR local + extraction directe sans IA</strong> dans
               Paramètres &amp; MCH2 pour traiter vos factures instantanément sans Ollama.
             </p>
           </div>
@@ -65,11 +65,14 @@ export function DockerModal({ isOpen, onClose }: DockerModalProps) {
             <p className="text-xs font-semibold text-slate-900">3. Confidentialité &amp; Persistance</p>
             <ul className="list-disc pl-5 text-xs text-slate-600 space-y-1">
               <li>
-                <strong>100 % local :</strong> Vos factures restent strictement sur votre serveur ou PC communal.
+                <strong>100 % auto-hébergé :</strong> Aucune API externe ni sous-traitance cloud. Vos factures
+                restent strictement dans votre conteneur local.
               </li>
               <li>
                 <strong>Zéro stockage PDF :</strong> Les PDF importés restent en mémoire vive durant la session et
-                sont oubliés dès l’export ZIP.
+                sont oubliés dès l’export ZIP (<span className="font-mono">pain.001.001.09.ch.03</span>,{' '}
+                <span className="font-mono">factures_pdf/</span> et{' '}
+                <span className="font-mono">factures_exclues/</span>).
               </li>
               <li>
                 <strong>Volumes Docker :</strong> <span className="font-mono">/app/data/boursier.db</span>{' '}

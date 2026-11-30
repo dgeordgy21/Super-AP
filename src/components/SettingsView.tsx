@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Check, Plus, Trash2, Search, Cpu, RefreshCw, Download } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Plus, Trash2, Search, Cpu, RefreshCw, Download, Upload } from 'lucide-react';
 import { validateIban } from '../lib/swissValidation';
 import type { AnalysisProvider, CommuneSettings, Mch2Account } from '../lib/types';
 
@@ -9,12 +9,13 @@ interface SettingsViewProps {
   onSaveSettings: (updated: CommuneSettings) => Promise<void>;
   onAddAccount: (acc: Mch2Account) => Promise<void>;
   onDeleteAccount: (code: string) => Promise<void>;
+  onImportAccounts: (updated: Mch2Account[]) => void;
 }
 
 const RECOMMENDED_CPU_MODELS = [
-  { name: 'qwen2.5:3b', hint: 'Rapide CPU · ~1.9 Go RAM (recommandé)' },
-  { name: 'llama3.2:3b', hint: 'Léger CPU · ~2.0 Go RAM' },
-  { name: 'mistral:7b', hint: 'Précis français · ~4.1 Go RAM' },
+  { name: 'qwen2.5:1.5b', hint: 'Très léger CPU · ~1.0 Go RAM (recommandé)' },
+  { name: 'llama3.2:1b', hint: 'Ultra léger CPU · ~0.8 Go RAM' },
+  { name: 'qwen2.5:3b', hint: 'Plus précis CPU · ~1.9 Go RAM' },
 ];
 
 export function SettingsView({
@@ -23,6 +24,7 @@ export function SettingsView({
   onSaveSettings,
   onAddAccount,
   onDeleteAccount,
+  onImportAccounts,
 }: SettingsViewProps) {
   const [form, setForm] = useState<CommuneSettings>(settings);
   const [saving, setSaving] = useState(false);
@@ -41,6 +43,13 @@ export function SettingsView({
   const [newCode, setNewCode] = useState('');
   const [newLabel, setNewLabel] = useState('');
   const [newCategory, setNewCategory] = useState('31 - Charges de biens et services');
+
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const [replaceOnImport, setReplaceOnImport] = useState(true);
+  const [importingAccounts, setImportingAccounts] = useState(false);
+  const [importNotice, setImportNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null,
+  );
 
   useEffect(() => {
     setForm(settings);
@@ -74,6 +83,48 @@ export function SettingsView({
     });
     setNewCode('');
     setNewLabel('');
+  };
+
+  const handleImportTxtFile = async (file: File) => {
+    setImportingAccounts(true);
+    setImportNotice(null);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('replaceExisting', String(replaceOnImport));
+
+      const res = await fetch('/api/accounts/import', {
+        method: 'POST',
+        body: formData,
+      });
+      const data = (await res.json()) as {
+        accounts?: Mch2Account[];
+        importedCount?: number;
+        skippedCount?: number;
+        encoding?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Erreur lors de l'importation du plan comptable.");
+      }
+
+      if (data.accounts) {
+        onImportAccounts(data.accounts);
+      }
+      setImportNotice({
+        type: 'success',
+        text: `${data.importedCount ?? 0} compte(s) importé(s) (${data.encoding || 'TXT'})${
+          data.skippedCount ? ` · ${data.skippedCount} ligne(s) ignorée(s)` : ''
+        }.`,
+      });
+    } catch (err) {
+      setImportNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : "Erreur lors de l'importation du fichier.",
+      });
+    } finally {
+      setImportingAccounts(false);
+    }
   };
 
   const handleTestOllama = async () => {
@@ -150,8 +201,8 @@ export function SettingsView({
           Paramètres communaux, Crésus &amp; Plan comptable MCH2
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Ces paramètres sont conservés dans la base SQLite locale pour pré-remplir vos ordres PostFinance OPAE et
-          vos écritures Crésus Comptabilité.
+          Ces paramètres sont conservés dans la base SQLite locale pour pré-remplir vos ordres PostFinance OPAE
+          (pain.001.001.09.ch.03) et vos écritures Crésus Comptabilité.
         </p>
       </div>
 
@@ -340,36 +391,32 @@ export function SettingsView({
           </div>
         </div>
 
-        {/* Moteur d'analyse PDF : 100 % Local / Ollama CPU */}
+        {/* Moteur d'analyse PDF : 100 % Auto-hébergé (OCR local + Ollama CPU optionnel) */}
         <div className="pt-5 border-t border-slate-200 space-y-4">
           <div className="flex items-start gap-2.5">
             <Cpu className="w-4 h-4 text-emerald-900 mt-1 shrink-0" aria-hidden="true" />
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900">
-                Moteur d’analyse des factures (100 % local / Ollama CPU)
+                Moteur d’analyse OCR &amp; IA (100 % auto-hébergé, aucune API externe)
               </h2>
               <p className="text-xs text-slate-600 mt-0.5">
-                En mode local, aucune donnée comptable ni facture n’est transmise vers un service externe.
+                Toutes les factures passent systématiquement par l’OCR local 300 DPI + décodage QR suisse avant
+                d’être analysées localement.
               </p>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3" role="radiogroup" aria-label="Moteur d’analyse PDF">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3" role="radiogroup" aria-label="Moteur d’analyse PDF">
             {[
               {
                 id: 'ollama' as AnalysisProvider,
-                title: 'Ollama CPU (100 % local)',
-                desc: 'OCR local intégré + analyse intelligente (ex. qwen2.5:3b) pour PDF natifs ou scannés.',
+                title: 'OCR local + Ollama CPU (100 % auto-hébergé)',
+                desc: 'OCR fin 300 DPI suivi d’une analyse par un modèle Ollama léger CPU (ex. qwen2.5:1.5b) avec découpage multi-lots et contexte étendu.',
               },
               {
                 id: 'local_rules' as AnalysisProvider,
-                title: 'Extraction directe sans IA',
-                desc: 'OCR local + décodage direct des QR-factures suisses, sans modèle IA ni carte graphique.',
-              },
-              {
-                id: 'gemini' as AnalysisProvider,
-                title: 'Gemini API (Cloud)',
-                desc: 'Optionnel : traitement externe via clé API serveur si vous souhaitez déléguer au cloud.',
+                title: 'OCR local + extraction directe sans IA',
+                desc: 'OCR fin 300 DPI + décodage déterministe des QR-factures et libellés, sans modèle Ollama ni ressource IA.',
               },
             ].map((opt) => {
               const selected = form.analysisProvider === opt.id;
@@ -412,21 +459,21 @@ export function SettingsView({
 
                 <div>
                   <label htmlFor="cfg-ollama-model" className="block text-xs font-medium text-slate-700 mb-1">
-                    Modèle Ollama (CPU uniquement)
+                    Modèle Ollama (CPU uniquement, le plus léger possible)
                   </label>
                   <input
                     id="cfg-ollama-model"
                     type="text"
                     value={form.ollamaModel}
                     onChange={(e) => setForm({ ...form, ollamaModel: e.target.value })}
-                    placeholder="qwen2.5:3b"
+                    placeholder="qwen2.5:1.5b"
                     className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-800/30 focus:border-emerald-800"
                   />
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-slate-600">Modèles CPU conseillés :</span>
+                <span className="text-xs text-slate-600">Modèles CPU légers conseillés :</span>
                 {RECOMMENDED_CPU_MODELS.map((m) => (
                   <button
                     key={m.name}
@@ -516,7 +563,7 @@ export function SettingsView({
         </div>
       </form>
 
-      {/* Plan comptable MCH2 */}
+      {/* Plan comptable MCH2 + Import fichier TXT tabulation Windows */}
       <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -540,6 +587,65 @@ export function SettingsView({
             />
           </div>
         </div>
+
+        {/* Import plan comptable personnalisé (.txt tabulation Windows) */}
+        <div className="p-4 bg-slate-50 border border-slate-200 rounded-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <p className="text-xs font-semibold text-slate-900">
+              Importer un plan comptable personnalisé (.txt tabulation Windows)
+            </p>
+            <p className="text-xs text-slate-600">
+              Fichier texte UTF-8 ou Windows-1252 (CRLF) exporté depuis Crésus/Excel :{' '}
+              <span className="font-mono text-slate-800">N°Compte [TAB] Libellé [TAB] Catégorie</span>.
+            </p>
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 pt-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={replaceOnImport}
+                onChange={(e) => setReplaceOnImport(e.target.checked)}
+                className="w-3.5 h-3.5 rounded border-slate-300 text-emerald-900 focus:ring-emerald-800"
+              />
+              <span>Remplacer le plan comptable existant</span>
+            </label>
+          </div>
+
+          <div className="shrink-0">
+            <input
+              ref={importInputRef}
+              id="mch2-import-input"
+              type="file"
+              accept=".txt,.tsv,text/plain"
+              className="sr-only"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) handleImportTxtFile(file);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              disabled={importingAccounts}
+              onClick={() => importInputRef.current?.click()}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-white bg-emerald-900 hover:bg-emerald-950 disabled:opacity-50 rounded-md cursor-pointer whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{importingAccounts ? 'Importation…' : 'Importer un fichier .txt'}</span>
+            </button>
+          </div>
+        </div>
+
+        {importNotice && (
+          <div
+            role="status"
+            className={`p-3 rounded-md border text-xs ${
+              importNotice.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-red-50 border-red-200 text-red-900'
+            }`}
+          >
+            {importNotice.text}
+          </div>
+        )}
 
         <form onSubmit={handleAddAccount} className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-2">
           <div className="sm:col-span-2">

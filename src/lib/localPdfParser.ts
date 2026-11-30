@@ -1,3 +1,4 @@
+import { buildCresusAccountingLabel } from './labelBuilder';
 import {
   normalizeIban,
   normalizeQrReference,
@@ -11,6 +12,7 @@ import type {
   ExtractedInvoice,
   Mch2Account,
   PaymentReferenceType,
+  ProcessedInvoiceRecord,
 } from './types';
 
 export interface PageText {
@@ -47,11 +49,16 @@ function suggestMch2Account(
     defaultDescription: string;
   }>,
 ): { code: string; descriptionHint?: string } {
-  const matchedRule = supplierRules.find(
-    (r) =>
-      (iban && r.supplierKey === iban) ||
-      r.supplierName.toUpperCase() === supplierName.toUpperCase(),
-  );
+  const normSupplier = supplierName.trim().toUpperCase();
+  const matchedRule = supplierRules.find((r) => {
+    const ruleName = r.supplierName.trim().toUpperCase();
+    if (ruleName === normSupplier) return true;
+    if (iban && r.supplierKey === iban && normSupplier && ruleName) {
+      const firstWord = normSupplier.split(/\s+/)[0];
+      return firstWord.length >= 3 && ruleName.includes(firstWord);
+    }
+    return false;
+  });
   if (matchedRule) {
     return { code: matchedRule.debitAccount, descriptionHint: matchedRule.defaultDescription };
   }
@@ -365,9 +372,15 @@ export function parseInvoicesFromPageTexts(params: {
     debitAccount: string;
     defaultDescription: string;
   }>;
+  paymentDate?: string;
+  recentInvoices?: ProcessedInvoiceRecord[];
 }): ExtractedInvoice[] {
   const groups = groupPagesIntoInvoices(params.pages);
   const todayIso = new Date().toISOString().slice(0, 10);
+  const chosenPaymentDate =
+    params.paymentDate && /^\d{4}-\d{2}-\d{2}$/.test(params.paymentDate)
+      ? params.paymentDate
+      : todayIso;
 
   return groups.map((group, idx) => {
     const text = group.combinedText;
@@ -394,8 +407,7 @@ export function parseInvoicesFromPageTexts(params: {
     const supplierCity = qr?.creditorCity || textSupplier.supplierCity;
 
     const dates = extractAllDatesIso(text);
-    const invoiceDate = dates[0] || todayIso;
-    const dueDate = dates[1] || invoiceDate;
+    const dueDate = dates[1] || dates[0] || chosenPaymentDate;
 
     const mch2Suggestion = suggestMch2Account(
       text,
@@ -405,17 +417,29 @@ export function parseInvoicesFromPageTexts(params: {
       params.supplierRules,
     );
 
-    const description =
-      mch2Suggestion.descriptionHint ||
-      qr?.unstructuredMessage ||
-      extractShortDescription(text, supplierName);
-    const cresusLabel = `${supplierName} - ${description}`.slice(0, 80);
+    const normSupplier = supplierName.trim().toUpperCase();
+    const previousInvoice = (params.recentInvoices || []).find((rec) => {
+      const recName = rec.supplierName.trim().toUpperCase();
+      if (recName === normSupplier) return true;
+      if (iban && normalizeIban(rec.supplierIban) === normalizeIban(iban) && recName && normSupplier) {
+        const firstWord = normSupplier.split(/\s+/)[0];
+        return firstWord.length >= 3 && recName.includes(firstWord);
+      }
+      return false;
+    });
+
+    const labelInfo = buildCresusAccountingLabel({
+      supplierNameBvr: supplierName,
+      pageText: text,
+      previousInvoice,
+      natureHint: mch2Suggestion.descriptionHint || qr?.unstructuredMessage || undefined,
+    });
 
     const sourceLabel = group.ocrUsed
       ? qr
-        ? 'OCR local CPU + QR-facture suisse décodée (100 % hors-ligne).'
-        : 'OCR local CPU depuis scan image (100 % hors-ligne).'
-      : 'Extraction locale directe depuis la couche texte & QR-facture PDF (100 % hors-ligne).';
+        ? 'OCR local CPU 300 DPI + QR-facture suisse décodée (100 % hors-ligne).'
+        : 'OCR local CPU 300 DPI depuis scan image (100 % hors-ligne).'
+      : 'Extraction locale directe (100 % hors-ligne).';
 
     return {
       id: `local-${Date.now()}-${idx + 1}`,
@@ -429,20 +453,20 @@ export function parseInvoicesFromPageTexts(params: {
       referenceType: refInfo.referenceType,
       paymentReference: refInfo.paymentReference,
       invoiceNumber,
-      invoiceDate,
+      invoiceDate: chosenPaymentDate,
       dueDate,
-      executionDate: dueDate >= todayIso ? dueDate : todayIso,
+      executionDate: chosenPaymentDate,
       amount,
       currency,
-      vatRate: null,
-      vatAmount: null,
-      description,
+      description: labelInfo.description,
       debitAccount: mch2Suggestion.code,
       creditAccount: params.settings.defaultCreditAccount || '2000',
-      cresusLabel,
+      cresusLabel: labelInfo.cresusLabel,
       status: 'pending',
       duplicateMatch: null,
-      confidenceNote: sourceLabel,
+      confidenceNote: labelInfo.adaptedFromPrevious
+        ? `${sourceLabel} Libellé adapté de la facture précédente.`
+        : sourceLabel,
     };
   });
 }

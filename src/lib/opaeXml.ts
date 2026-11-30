@@ -27,7 +27,7 @@ function buildEndToEndId(inv: ExtractedInvoice, index: number): string {
 
 /**
  * Génère un fichier OPAE XML ISO 20022 conforme aux directives suisses (PostFinance / SIX)
- * Norme : pain.001.001.03.ch.02
+ * Norme : pain.001.001.09.ch.03
  */
 export function generateOpaePain001Xml(
   invoices: ExtractedInvoice[],
@@ -45,7 +45,7 @@ export function generateOpaePain001Xml(
   const debtorIban = normalizeIban(settings.iban);
   const debtorBic = cleanText(settings.bic || 'POFICHBEXXX', 11);
 
-  // Grouper les transactions par date d'exécution souhaitée (ReqdExctnDt)
+  // Grouper les transactions par date d'exécution souhaitée (<ReqdExctnDt><Dt>)
   const groupedByDate = new Map<string, ExtractedInvoice[]>();
   for (const inv of activeInvoices) {
     const execDate = /^\d{4}-\d{2}-\d{2}$/.test(inv.executionDate)
@@ -157,7 +157,9 @@ ${rmtInfXml}
       <BtchBookg>true</BtchBookg>
       <NbOfTxs>${groupInvoices.length}</NbOfTxs>
       <CtrlSum>${groupSum.toFixed(2)}</CtrlSum>${pmtTpInfXml}
-      <ReqdExctnDt>${escapeXml(execDate)}</ReqdExctnDt>
+      <ReqdExctnDt>
+        <Dt>${escapeXml(execDate)}</Dt>
+      </ReqdExctnDt>
       <Dbtr>
         <Nm>${escapeXml(cleanText(settings.communeName, 70))}</Nm>
         <PstlAdr>
@@ -174,7 +176,7 @@ ${rmtInfXml}
       </DbtrAcct>
       <DbtrAgt>
         <FinInstnId>
-          <BIC>${escapeXml(debtorBic)}</BIC>
+          <BICFI>${escapeXml(debtorBic)}</BICFI>
         </FinInstnId>
       </DbtrAgt>
 ${txBlocks.join('\n')}
@@ -184,7 +186,7 @@ ${txBlocks.join('\n')}
   }
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<Document xmlns="http://www.six-interbank-clearing.com/de/pain.001.001.03.ch.02.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<Document xmlns="http://www.six-interbank-clearing.com/de/pain.001.001.09.ch.03.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <CstmrCdtTrfInitn>
     <GrpHdr>
       <MsgId>${escapeXml(msgId)}</MsgId>

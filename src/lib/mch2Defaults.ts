@@ -14,7 +14,7 @@ export const DEFAULT_COMMUNE_SETTINGS: CommuneSettings = {
   fiscalYear: 2026,
   analysisProvider: 'ollama',
   ollamaUrl: 'http://localhost:11434',
-  ollamaModel: 'qwen2.5:3b',
+  ollamaModel: 'qwen2.5:1.5b',
 };
 
 /**
@@ -24,7 +24,7 @@ export const DEFAULT_MCH2_ACCOUNTS: Mch2Account[] = [
   { code: '1000', label: 'Caisse', category: '1 - Actifs (Trésorerie)', active: true },
   { code: '1010', label: 'Compte courant PostFinance', category: '1 - Actifs (Trésorerie)', active: true },
   { code: '1020', label: 'Banque Cantonale Vaudoise (BCV)', category: '1 - Actifs (Trésorerie)', active: true },
-  { code: '1120', label: 'Impôt anticipé et TVA à récupérer', category: '1 - Actifs (Créances)', active: true },
+  { code: '1100', label: 'Débiteurs divers', category: '1 - Actifs (Créances)', active: true },
   { code: '2000', label: 'Engagements courants (Créanciers)', category: '2 - Passifs (Dettes)', active: true },
   { code: '2001', label: 'Créanciers fournisseurs', category: '2 - Passifs (Dettes)', active: true },
   { code: '3010', label: 'Traitements du personnel administratif et technique', category: '3 - Charges de personnel', active: true },

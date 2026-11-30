@@ -196,7 +196,7 @@ export function InvoiceEditor({
           <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
           <span className="text-slate-500 shrink-0">PDF généré :</span>
           <span className="font-mono text-slate-900 truncate" title={pdfFilename}>
-            factures_pdf/{pdfFilename}
+            {invoice.status === 'validated' ? 'factures_pdf' : 'factures_exclues'}/{pdfFilename}
           </span>
         </div>
       </section>
@@ -210,13 +210,19 @@ export function InvoiceEditor({
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
           <div className="sm:col-span-4">
             <label htmlFor="inv-date" className="block text-xs font-medium text-slate-700 mb-1">
-              Date facture
+              Date comptable (= paiement)
             </label>
             <input
               id="inv-date"
               type="date"
               value={invoice.invoiceDate}
-              onChange={(e) => updateField('invoiceDate', e.target.value)}
+              onChange={(e) =>
+                onChange({
+                  ...invoice,
+                  invoiceDate: e.target.value,
+                  executionDate: e.target.value,
+                })
+              }
               className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-800/30 focus:border-emerald-800"
             />
           </div>
@@ -349,13 +355,19 @@ export function InvoiceEditor({
 
           <div>
             <label htmlFor="inv-exec-date" className="block text-xs font-medium text-slate-700 mb-1">
-              Date d’exécution OPAE souhaitée
+              Date de paiement OPAE (= comptable)
             </label>
             <input
               id="inv-exec-date"
               type="date"
               value={invoice.executionDate}
-              onChange={(e) => updateField('executionDate', e.target.value)}
+              onChange={(e) =>
+                onChange({
+                  ...invoice,
+                  executionDate: e.target.value,
+                  invoiceDate: e.target.value,
+                })
+              }
               className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-800/30 focus:border-emerald-800"
             />
           </div>

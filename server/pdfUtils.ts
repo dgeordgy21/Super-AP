@@ -12,18 +12,25 @@ export async function getPdfPageCount(pdfBuffer: Buffer): Promise<number> {
   return doc.getPageCount();
 }
 
+export interface SplitPdfItem {
+  invoiceId: string;
+  filename: string;
+  buffer: Buffer;
+}
+
 export async function splitPdfByRanges(
   pdfBuffer: Buffer,
   invoices: ExtractedInvoice[],
-): Promise<Array<{ invoiceId: string; filename: string; buffer: Buffer }>> {
+): Promise<{ validated: SplitPdfItem[]; excluded: SplitPdfItem[] }> {
   const srcDoc = await PDFDocument.load(pdfBuffer, { ignoreEncryption: true });
   const totalPages = srcDoc.getPageCount();
-  const usedFilenames = new Map<string, number>();
-  const outputs: Array<{ invoiceId: string; filename: string; buffer: Buffer }> = [];
+  const usedValidatedNames = new Map<string, number>();
+  const usedExcludedNames = new Map<string, number>();
+  const validated: SplitPdfItem[] = [];
+  const excluded: SplitPdfItem[] = [];
 
   for (const inv of invoices) {
-    if (inv.status !== 'validated') continue;
-
+    const isValidated = inv.status === 'validated';
     const start = Math.max(1, Math.min(totalPages, inv.pageStart));
     const end = Math.max(start, Math.min(totalPages, inv.pageEnd));
 
@@ -45,19 +52,26 @@ export async function splitPdfByRanges(
       currency: inv.currency,
     });
 
-    const count = usedFilenames.get(rawName) || 0;
-    usedFilenames.set(rawName, count + 1);
+    const map = isValidated ? usedValidatedNames : usedExcludedNames;
+    const count = map.get(rawName) || 0;
+    map.set(rawName, count + 1);
     const filename = count === 0 ? rawName : rawName.replace(/\.pdf$/i, `_${count + 1}.pdf`);
 
     const bytes = await newDoc.save();
-    outputs.push({
+    const entry: SplitPdfItem = {
       invoiceId: inv.id,
       filename,
       buffer: Buffer.from(bytes),
-    });
+    };
+
+    if (isValidated) {
+      validated.push(entry);
+    } else {
+      excluded.push(entry);
+    }
   }
 
-  return outputs;
+  return { validated, excluded };
 }
 
 function makeQrRef(prefix26: string): string {
@@ -74,7 +88,14 @@ export interface DemoBundleResult {
  * Génère un vrai PDF multi-factures (5 pages, 4 factures communales vaudoises dont 1 multi-pages et 1 doublon)
  * pour tester immédiatement l'application sans dépendre de fichiers externes.
  */
-export async function generateDemoBatchBundle(defaultCreditAccount: string): Promise<DemoBundleResult> {
+export async function generateDemoBatchBundle(
+  defaultCreditAccount: string,
+  paymentDate?: string,
+): Promise<DemoBundleResult> {
+  const effectiveDate =
+    paymentDate && /^\d{4}-\d{2}-\d{2}$/.test(paymentDate)
+      ? paymentDate
+      : new Date().toISOString().slice(0, 10);
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -259,17 +280,15 @@ export async function generateDemoBatchBundle(defaultCreditAccount: string): Pro
       referenceType: 'QRR',
       paymentReference: qrr1,
       invoiceNumber: 'RE-2026-8841',
-      invoiceDate: '2026-11-15',
+      invoiceDate: effectiveDate,
       dueDate: '2026-12-15',
-      executionDate: '2026-12-05',
+      executionDate: effectiveDate,
       amount: 1845.6,
       currency: 'CHF',
-      vatRate: 8.1,
-      vatAmount: 138.28,
       description: 'Eclairage public T3',
       debitAccount: '3120',
       creditAccount: defaultCreditAccount,
-      cresusLabel: 'Romande Energie - Eclairage public T3',
+      cresusLabel: 'Romande Energie SA - Eclairage public T3',
       status: 'pending',
       duplicateMatch: null,
       confidenceNote: 'Facture multi-pages (p. 1–2) avec QR-IBAN et référence QRR vérifiée.',
@@ -286,17 +305,15 @@ export async function generateDemoBatchBundle(defaultCreditAccount: string): Pro
       referenceType: 'SCOR',
       paymentReference: 'RF18539007547034',
       invoiceNumber: 'GL-2026-309',
-      invoiceDate: '2026-11-18',
+      invoiceDate: effectiveDate,
       dueDate: '2026-12-18',
-      executionDate: '2026-12-05',
+      executionDate: effectiveDate,
       amount: 942.5,
       currency: 'CHF',
-      vatRate: 8.1,
-      vatAmount: 70.62,
       description: 'Entretien vehicule voirie VD 148202',
       debitAccount: '3151',
       creditAccount: defaultCreditAccount,
-      cresusLabel: 'Garage du Léman - Service véhicule voirie',
+      cresusLabel: 'Garage du Léman Sàrl - Service véhicule voirie VD 148202',
       status: 'pending',
       duplicateMatch: null,
       confidenceNote: 'IBAN standard avec référence créancier SCOR ISO 11649 valide.',
@@ -313,17 +330,15 @@ export async function generateDemoBatchBundle(defaultCreditAccount: string): Pro
       referenceType: 'QRR',
       paymentReference: qrr3,
       invoiceNumber: 'PI-2026-1194',
-      invoiceDate: '2026-11-21',
+      invoiceDate: effectiveDate,
       dueDate: '2026-12-21',
-      executionDate: '2026-12-05',
+      executionDate: effectiveDate,
       amount: 318.9,
       currency: 'CHF',
-      vatRate: 8.1,
-      vatAmount: 23.89,
       description: 'Fournitures bureau greffe',
       debitAccount: '3100',
       creditAccount: defaultCreditAccount,
-      cresusLabel: 'Papeterie Morges - Fournitures greffe municipal',
+      cresusLabel: 'Papeterie & IT Morges SA - Fournitures bureau greffe',
       status: 'pending',
       duplicateMatch: null,
       confidenceNote: 'Imputation proposée sur compte 3100 (Fournitures de bureau).',
@@ -340,17 +355,15 @@ export async function generateDemoBatchBundle(defaultCreditAccount: string): Pro
       referenceType: 'NON',
       paymentReference: 'Facture VN-2026-0412 Nettoyage',
       invoiceNumber: 'VN-2026-0412',
-      invoiceDate: '2026-10-28',
+      invoiceDate: effectiveDate,
       dueDate: '2026-11-27',
-      executionDate: '2026-12-05',
+      executionDate: effectiveDate,
       amount: 680.0,
       currency: 'CHF',
-      vatRate: 8.1,
-      vatAmount: 50.95,
       description: 'Nettoyage college oct 2026',
       debitAccount: '3144',
       creditAccount: defaultCreditAccount,
-      cresusLabel: 'Vaud Nettoyage - Collège oct 2026',
+      cresusLabel: 'Vaud Nettoyage Sàrl - Nettoyage collège communal oct. 2026',
       status: 'pending',
       duplicateMatch: null,
       confidenceNote: 'Copie/rappel détectée — vérifier doublon avant validation.',

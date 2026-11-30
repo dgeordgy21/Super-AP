@@ -12,6 +12,7 @@ import { DuplicatesView } from './components/DuplicatesView';
 import { DockerModal } from './components/DockerModal';
 import { DEFAULT_COMMUNE_SETTINGS, DEFAULT_MCH2_ACCOUNTS } from './lib/mch2Defaults';
 import type {
+  AnalyzeProgressEvent,
   CommuneSettings,
   ExtractedInvoice,
   Mch2Account,
@@ -33,6 +34,7 @@ export default function App() {
   const [accounts, setAccounts] = useState<Mch2Account[]>(DEFAULT_MCH2_ACCOUNTS);
   const [duplicates, setDuplicates] = useState<ProcessedInvoiceRecord[]>([]);
 
+  const [paymentDate, setPaymentDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [pdfFilename, setPdfFilename] = useState<string>('');
   const [totalPages, setTotalPages] = useState<number>(0);
@@ -40,6 +42,10 @@ export default function App() {
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string>('');
 
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [progressPercent, setProgressPercent] = useState(0);
+  const [progressStep, setProgressStep] = useState('');
+  const [progressLogs, setProgressLogs] = useState<AnalyzeProgressEvent[]>([]);
+
   const [isExporting, setIsExporting] = useState(false);
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(
@@ -76,25 +82,91 @@ export default function App() {
     setAnalyzeError(null);
     setExportNotice(null);
     setIsAnalyzing(true);
+    setProgressPercent(2);
+    setProgressStep('Chargement du PDF en mémoire');
+    setProgressLogs([
+      {
+        type: 'progress',
+        percent: 2,
+        step: 'Téléversement local',
+        detail: `Lecture de "${file.name}" (${Math.round(file.size / 1024)} Ko), date de paiement ${paymentDate}…`,
+        timestamp: new Date().toISOString(),
+      },
+    ]);
+
     try {
       const buffer = new Uint8Array(await file.arrayBuffer());
       const formData = new FormData();
       formData.append('pdf', file);
+      formData.append('paymentDate', paymentDate);
 
-      const res = await fetch('/api/invoices/analyze', {
+      const res = await fetch('/api/invoices/analyze?stream=1', {
         method: 'POST',
         body: formData,
       });
-      const data = await res.json();
-      if (!res.ok) {
+
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok && !contentType.includes('ndjson')) {
+        const data = await res.json().catch(() => ({}));
         throw new Error(data.error || "Erreur lors de l'analyse du fichier PDF.");
       }
 
-      setPdfBytes(buffer);
-      setPdfFilename(data.filename || file.name);
-      setTotalPages(data.totalPages || 1);
-      setInvoices(data.invoices || []);
-      setSelectedInvoiceId(data.invoices?.[0]?.id || '');
+      if (res.body && contentType.includes('ndjson')) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let lineBuffer = '';
+        let finalPayload: AnalyzeProgressEvent['payload'] | null = null;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          lineBuffer += decoder.decode(value, { stream: true });
+          const lines = lineBuffer.split('\n');
+          lineBuffer = lines.pop() ?? '';
+
+          for (const rawLine of lines) {
+            const trimmed = rawLine.trim();
+            if (!trimmed) continue;
+            const evt = JSON.parse(trimmed) as AnalyzeProgressEvent;
+            if (evt.type === 'progress') {
+              if (typeof evt.percent === 'number') setProgressPercent(evt.percent);
+              if (evt.step) setProgressStep(evt.step);
+              setProgressLogs((prev) => [...prev.slice(-80), evt]);
+            } else if (evt.type === 'error') {
+              throw new Error(evt.error || "Erreur lors de l'analyse du fichier PDF.");
+            } else if (evt.type === 'result' && evt.payload) {
+              finalPayload = evt.payload;
+            }
+          }
+        }
+
+        if (lineBuffer.trim()) {
+          const evt = JSON.parse(lineBuffer.trim()) as AnalyzeProgressEvent;
+          if (evt.type === 'error') {
+            throw new Error(evt.error || "Erreur lors de l'analyse du fichier PDF.");
+          }
+          if (evt.type === 'result' && evt.payload) {
+            finalPayload = evt.payload;
+          }
+        }
+
+        if (!finalPayload) {
+          throw new Error("Réponse d'analyse incomplète du serveur local.");
+        }
+
+        setPdfBytes(buffer);
+        setPdfFilename(finalPayload.filename || file.name);
+        setTotalPages(finalPayload.totalPages || 1);
+        setInvoices(finalPayload.invoices || []);
+        setSelectedInvoiceId(finalPayload.invoices?.[0]?.id || '');
+      } else {
+        const data = await res.json();
+        setPdfBytes(buffer);
+        setPdfFilename(data.filename || file.name);
+        setTotalPages(data.totalPages || 1);
+        setInvoices(data.invoices || []);
+        setSelectedInvoiceId(data.invoices?.[0]?.id || '');
+      }
     } catch (err) {
       setAnalyzeError(err instanceof Error ? err.message : "Erreur lors de l'analyse du document.");
     } finally {
@@ -106,8 +178,23 @@ export default function App() {
     setAnalyzeError(null);
     setExportNotice(null);
     setIsAnalyzing(true);
+    setProgressPercent(25);
+    setProgressStep('Génération du lot de démonstration Vaud');
+    setProgressLogs([
+      {
+        type: 'progress',
+        percent: 25,
+        step: 'Lot démo',
+        detail: `Création d'un PDF multi-factures avec date de paiement/comptable ${paymentDate}…`,
+        timestamp: new Date().toISOString(),
+      },
+    ]);
     try {
-      const res = await fetch('/api/invoices/demo', { method: 'POST' });
+      const res = await fetch('/api/invoices/demo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paymentDate }),
+      });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Erreur lors du chargement du lot démo.');
@@ -158,6 +245,9 @@ export default function App() {
     setSelectedInvoiceId('');
     setAnalyzeError(null);
     setExportNotice(null);
+    setProgressLogs([]);
+    setProgressPercent(0);
+    setProgressStep('');
   };
 
   const handleExportZip = async () => {
@@ -194,7 +284,7 @@ export default function App() {
       await refreshDuplicates();
       setExportNotice({
         type: 'success',
-        text: 'Archive ZIP exportée avec succès (écritures Crésus .txt, OPAE pain.001.xml et PDF découpés). Les empreintes ont été enregistrées dans le registre anti-doublons.',
+        text: 'Archive ZIP exportée (Crésus .txt, OPAE pain.001.001.09.ch.03, factures_pdf/ et factures_exclues/). Les empreintes ont été enregistrées dans le registre anti-doublons.',
       });
     } catch (err) {
       setExportNotice({
@@ -258,7 +348,12 @@ export default function App() {
             communeName={settings.communeName}
             analysisProvider={settings.analysisProvider}
             ollamaModel={settings.ollamaModel}
+            paymentDate={paymentDate}
+            onChangePaymentDate={setPaymentDate}
             isAnalyzing={isAnalyzing}
+            progressPercent={progressPercent}
+            progressStep={progressStep}
+            progressLogs={progressLogs}
             errorMessage={analyzeError}
             onUploadPdf={handleUploadPdf}
             onLoadDemo={handleLoadDemo}
@@ -334,6 +429,7 @@ export default function App() {
             onSaveSettings={handleSaveSettings}
             onAddAccount={handleAddAccount}
             onDeleteAccount={handleDeleteAccount}
+            onImportAccounts={setAccounts}
           />
         )}
 

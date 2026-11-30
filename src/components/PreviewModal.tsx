@@ -20,11 +20,12 @@ export function PreviewModal({
   onClose,
   onExportZip,
 }: PreviewModalProps) {
-  const [tab, setTab] = useState<'cresus' | 'opae' | 'pdfs'>('cresus');
+  const [tab, setTab] = useState<'cresus' | 'opae' | 'pdfs' | 'excluded'>('cresus');
 
   if (!isOpen) return null;
 
   const validated = invoices.filter((i) => i.status === 'validated');
+  const excluded = invoices.filter((i) => i.status !== 'validated');
   const cresusTxt = generateCresusImportTxt(validated, settings);
   const opaeXml = generateOpaePain001Xml(validated, settings);
 
@@ -50,7 +51,7 @@ export function PreviewModal({
           </button>
         </div>
 
-        <div className="px-5 pt-3 border-b border-slate-200 flex items-center gap-2 bg-slate-50/70">
+        <div className="px-5 pt-3 border-b border-slate-200 flex items-center gap-2 bg-slate-50/70 overflow-x-auto">
           <button
             type="button"
             onClick={() => setTab('cresus')}
@@ -84,6 +85,17 @@ export function PreviewModal({
           >
             factures_pdf/ ({validated.length})
           </button>
+          <button
+            type="button"
+            onClick={() => setTab('excluded')}
+            className={`px-3 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+              tab === 'excluded'
+                ? 'border-emerald-900 text-emerald-950'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            factures_exclues/ ({excluded.length})
+          </button>
         </div>
 
         <div className="flex-1 overflow-auto p-5 bg-slate-50">
@@ -102,7 +114,8 @@ export function PreviewModal({
           {tab === 'opae' && (
             <div className="space-y-2">
               <p className="text-xs text-slate-600">
-                Ordre de paiement PostFinance ISO 20022 conforme aux directives suisses pain.001.001.03.ch.02.
+                Ordre de paiement PostFinance ISO 20022 conforme aux directives suisses{' '}
+                <span className="font-mono">pain.001.001.09.ch.03</span>.
               </p>
               <pre className="p-4 bg-white border border-slate-200 rounded-md text-xs font-mono text-slate-800 overflow-x-auto whitespace-pre">
                 {opaeXml}
@@ -136,6 +149,42 @@ export function PreviewModal({
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {tab === 'excluded' && (
+            <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
+              {excluded.length === 0 ? (
+                <p className="p-4 text-xs text-slate-500">
+                  Toutes les factures du lot sont validées — aucun dossier{' '}
+                  <span className="font-mono">factures_exclues/</span> ne sera créé.
+                </p>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="py-2.5 px-3 font-semibold">Fichier PDF exclu / non traité</th>
+                      <th className="py-2.5 px-3 font-semibold">Pages</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Montant</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {excluded.map((inv) => (
+                      <tr key={inv.id}>
+                        <td className="py-2.5 px-3 font-mono text-slate-900">
+                          factures_exclues/{buildInvoicePdfFilename(inv)}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600">
+                          p. {inv.pageStart}–{inv.pageEnd}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono tabular-nums text-right text-slate-900">
+                          {Number(inv.amount).toFixed(2)} {inv.currency}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
           )}
         </div>

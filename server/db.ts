@@ -95,12 +95,18 @@ export function getDb(): Database.Database {
     db.exec("ALTER TABLE commune_settings ADD COLUMN ollama_url TEXT NOT NULL DEFAULT 'http://localhost:11434'");
   }
   if (!colNames.has('ollama_model')) {
-    db.exec("ALTER TABLE commune_settings ADD COLUMN ollama_model TEXT NOT NULL DEFAULT 'qwen2.5:3b'");
+    db.exec("ALTER TABLE commune_settings ADD COLUMN ollama_model TEXT NOT NULL DEFAULT 'qwen2.5:1.5b'");
+  }
+
+  const procCols = db.prepare('PRAGMA table_info(processed_invoices)').all() as Array<{ name: string }>;
+  const procColNames = new Set(procCols.map((c) => c.name));
+  if (!procColNames.has('cresus_label')) {
+    db.exec("ALTER TABLE processed_invoices ADD COLUMN cresus_label TEXT NOT NULL DEFAULT ''");
   }
 
   const envProvider =
-    process.env.AI_PROVIDER === 'local_rules' || process.env.AI_PROVIDER === 'gemini'
-      ? process.env.AI_PROVIDER
+    process.env.AI_PROVIDER === 'local_rules'
+      ? 'local_rules'
       : DEFAULT_COMMUNE_SETTINGS.analysisProvider;
   const envOllamaUrl = process.env.OLLAMA_BASE_URL || DEFAULT_COMMUNE_SETTINGS.ollamaUrl;
   const envOllamaModel = process.env.OLLAMA_MODEL || DEFAULT_COMMUNE_SETTINGS.ollamaModel;
@@ -197,8 +203,7 @@ export function getCommuneSettings(): CommuneSettings {
   const db = getDb();
   const row = db.prepare('SELECT * FROM commune_settings WHERE id = 1').get() as Record<string, unknown>;
   const providerRaw = String(row.analysis_provider || 'ollama');
-  const analysisProvider =
-    providerRaw === 'local_rules' || providerRaw === 'gemini' ? providerRaw : 'ollama';
+  const analysisProvider = providerRaw === 'local_rules' ? 'local_rules' : 'ollama';
 
   return {
     communeName: String(row.commune_name),
@@ -223,10 +228,7 @@ export function getCommuneSettings(): CommuneSettings {
 
 export function updateCommuneSettings(settings: CommuneSettings): CommuneSettings {
   const db = getDb();
-  const analysisProvider =
-    settings.analysisProvider === 'local_rules' || settings.analysisProvider === 'gemini'
-      ? settings.analysisProvider
-      : 'ollama';
+  const analysisProvider = settings.analysisProvider === 'local_rules' ? 'local_rules' : 'ollama';
 
   db.prepare(`
     UPDATE commune_settings SET
@@ -296,6 +298,31 @@ export function deleteMch2Account(code: string): Mch2Account[] {
   return listMch2Accounts();
 }
 
+export function importMch2AccountsBatch(
+  accounts: Mch2Account[],
+  replaceExisting: boolean,
+): Mch2Account[] {
+  const db = getDb();
+  const tx = db.transaction((items: Mch2Account[]) => {
+    if (replaceExisting) {
+      db.prepare('DELETE FROM mch2_accounts').run();
+    }
+    const upsert = db.prepare(`
+      INSERT INTO mch2_accounts (code, label, category, active)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(code) DO UPDATE SET
+        label = excluded.label,
+        category = excluded.category,
+        active = excluded.active
+    `);
+    for (const acc of items) {
+      upsert.run(acc.code.trim(), acc.label.trim(), acc.category.trim(), acc.active ? 1 : 0);
+    }
+  });
+  tx(accounts);
+  return listMch2Accounts();
+}
+
 export function listSupplierRules(): Array<{
   supplierKey: string;
   supplierName: string;
@@ -356,6 +383,7 @@ export function listProcessedInvoices(): ProcessedInvoiceRecord[] {
     debitAccount: String(r.debit_account),
     creditAccount: String(r.credit_account),
     description: String(r.description),
+    cresusLabel: String(r.cresus_label || ''),
     processedAt: String(r.processed_at),
     batchRef: String(r.batch_ref),
   }));
@@ -461,8 +489,8 @@ export function recordExportedBatch(invoices: ExtractedInvoice[], batchRef: stri
     INSERT INTO processed_invoices (
       fingerprint, secondary_fingerprint, supplier_name, supplier_iban,
       invoice_number, qr_reference, amount, currency, invoice_date,
-      debit_account, credit_account, description, processed_at, batch_ref
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      debit_account, credit_account, description, cresus_label, processed_at, batch_ref
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const tx = db.transaction((items: ExtractedInvoice[]) => {
@@ -491,6 +519,7 @@ export function recordExportedBatch(invoices: ExtractedInvoice[], batchRef: stri
         inv.debitAccount.trim(),
         inv.creditAccount.trim(),
         inv.description.trim(),
+        inv.cresusLabel.trim(),
         now,
         batchRef,
       );

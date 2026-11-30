@@ -106,8 +106,6 @@ test('generateCresusImportTxt and generateOpaePain001Xml export only validated i
       executionDate: '2026-11-30',
       amount: 1845.6,
       currency: 'CHF',
-      vatRate: 8.1,
-      vatAmount: 138.28,
       description: 'Eclairage public T3',
       debitAccount: '3120',
       creditAccount: '2000',
@@ -133,8 +131,6 @@ test('generateCresusImportTxt and generateOpaePain001Xml export only validated i
       executionDate: '2026-11-30',
       amount: 100.0,
       currency: 'CHF',
-      vatRate: null,
-      vatAmount: null,
       description: 'Doublon ignore',
       debitAccount: '3100',
       creditAccount: '2000',
@@ -154,6 +150,9 @@ test('generateCresusImportTxt and generateOpaePain001Xml export only validated i
     msgId: 'TEST-MSG-01',
     creationDateTime: '2026-11-29T10:00:00Z',
   });
+  assert.match(xml, /pain\.001\.001\.09\.ch\.03\.xsd/);
+  assert.match(xml, /<ReqdExctnDt>\s*<Dt>2026-11-30<\/Dt>\s*<\/ReqdExctnDt>/);
+  assert.match(xml, /<BICFI>POFICHBEXXX<\/BICFI>/);
   assert.match(xml, /<NbOfTxs>1<\/NbOfTxs>/);
   assert.match(xml, /<CtrlSum>1845\.60<\/CtrlSum>/);
   assert.match(xml, /<Prtry>QRR<\/Prtry>/);
