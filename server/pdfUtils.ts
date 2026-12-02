@@ -1,4 +1,5 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { buildFileShortDescription } from '../src/lib/labelBuilder';
 import {
   buildInvoicePdfFilename,
   computeMod10CheckDigit,
@@ -169,8 +170,8 @@ export async function generateDemoBatchBundle(
     page.drawText(refValue, { x: 325, y: 172, size: 8.5, font, color: rgb(0.1, 0.1, 0.1) });
 
     page.drawText('Payable par', { x: 325, y: 145, size: 8, font: bold, color: rgb(0.35, 0.4, 0.45) });
-    page.drawText('Commune de Mont-sur-Vaud', { x: 325, y: 132, size: 9, font, color: rgb(0.1, 0.1, 0.1) });
-    page.drawText('1110 Morges', { x: 325, y: 120, size: 8.5, font, color: rgb(0.2, 0.25, 0.3) });
+    page.drawText('Commune de Vugelles-La Mothe', { x: 325, y: 132, size: 9, font, color: rgb(0.1, 0.1, 0.1) });
+    page.drawText('1431 Vugelles-La Mothe', { x: 325, y: 120, size: 8.5, font, color: rgb(0.2, 0.25, 0.3) });
   };
 
   // Page 1 : Facture 1 (Romande Energie SA - Page 1/2)
@@ -285,7 +286,11 @@ export async function generateDemoBatchBundle(
       executionDate: effectiveDate,
       amount: 1845.6,
       currency: 'CHF',
-      description: 'Eclairage public T3',
+      description: buildFileShortDescription({
+        cresusLabel: 'Romande Energie SA - Eclairage public T3',
+        amount: 1845.6,
+        currency: 'CHF',
+      }),
       debitAccount: '3120',
       creditAccount: defaultCreditAccount,
       cresusLabel: 'Romande Energie SA - Eclairage public T3',
@@ -310,7 +315,11 @@ export async function generateDemoBatchBundle(
       executionDate: effectiveDate,
       amount: 942.5,
       currency: 'CHF',
-      description: 'Entretien vehicule voirie VD 148202',
+      description: buildFileShortDescription({
+        cresusLabel: 'Garage du Léman Sàrl - Service véhicule voirie VD 148202',
+        amount: 942.5,
+        currency: 'CHF',
+      }),
       debitAccount: '3151',
       creditAccount: defaultCreditAccount,
       cresusLabel: 'Garage du Léman Sàrl - Service véhicule voirie VD 148202',
@@ -335,7 +344,11 @@ export async function generateDemoBatchBundle(
       executionDate: effectiveDate,
       amount: 318.9,
       currency: 'CHF',
-      description: 'Fournitures bureau greffe',
+      description: buildFileShortDescription({
+        cresusLabel: 'Papeterie & IT Morges SA - Fournitures bureau greffe',
+        amount: 318.9,
+        currency: 'CHF',
+      }),
       debitAccount: '3100',
       creditAccount: defaultCreditAccount,
       cresusLabel: 'Papeterie & IT Morges SA - Fournitures bureau greffe',
@@ -360,7 +373,11 @@ export async function generateDemoBatchBundle(
       executionDate: effectiveDate,
       amount: 680.0,
       currency: 'CHF',
-      description: 'Nettoyage college oct 2026',
+      description: buildFileShortDescription({
+        cresusLabel: 'Vaud Nettoyage Sàrl - Nettoyage collège communal oct. 2026',
+        amount: 680.0,
+        currency: 'CHF',
+      }),
       debitAccount: '3144',
       creditAccount: defaultCreditAccount,
       cresusLabel: 'Vaud Nettoyage Sàrl - Nettoyage collège communal oct. 2026',

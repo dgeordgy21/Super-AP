@@ -13,24 +13,43 @@ const MONTH_PATTERN =
   '(?:janvier|f[eé]vrier|mars|avril|mai|juin|juillet|ao[uû]t|septembre|octobre|novembre|d[eé]cembre)';
 
 /**
+ * Nettoie tout bloc synthétique interne (ex. === QR-FACTURE SUISSE DECODEE ===) avant analyse du texte.
+ */
+export function stripSyntheticQrMarkers(text: string): string {
+  return (text || '')
+    .replace(/===+\s*QR-FACTURE\s+SUISSE\s+DECODEE\s*===+[\s\S]*?(?=(?:---+\s*PAGE\s*---+|===+\s*PAGE\s+\d+\s*===+|$))/gi, '\n')
+    .replace(/===+\s*PAGE\s+\d+\s*===+/gi, '\n')
+    .replace(/---+\s*PAGE\s*---+/gi, '\n')
+    .replace(/===+[^\n]{0,80}===+/g, ' ');
+}
+
+/**
  * Isole le corps central de la facture (entre l'en-tête/destinataire et le bulletin QR-facture en bas de page)
  * afin d'extraire précisément la nature de la prestation / l'article du milieu.
  */
 export function extractInvoiceMiddleBody(fullText: string): string {
   if (!fullText) return '';
-  // Couper avant la section paiement / QR-facture en bas de page
-  const withoutQr = fullText
-    .split(/=== QR-FACTURE SUISSE DECODEE ===|Section\s+paiement|R[eé]c[eé]piss[eé]\s*\n|Compte\s*\/\s*Payable/i)[0] || fullText;
+  const cleanedSource = stripSyntheticQrMarkers(fullText);
 
-  const lines = withoutQr
+  // Couper avant la section paiement / QR-facture en bas de page (sans retomber sur fullText si la page commence par un bulletin)
+  const splitParts = cleanedSource.split(
+    /\bSection\s+paiement\b|\bR[eé]c[eé]piss[eé]\s*(?:\n|$)|\bCompte\s*\/\s*Payable|\bSwiss\s+QR\b/i,
+  );
+  const beforeQr = splitParts[0] || '';
+
+  const lines = beforeQr
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 2);
 
-  // Ignorer les toutes premières lignes si elles ne contiennent que le nom/adresse de l'expéditeur ou de la commune
+  // Ignorer les lignes techniques ou d'en-tête bancaire/communal
   const bodyLines = lines.filter(
     (l) =>
-      !/^(page\s+\d|ch\d{2}\s*\d|iban\b|monnaie\b|montant\b|total\s+tva|tva\s+\d)/i.test(l) &&
+      !/^[=-]{2,}/.test(l) &&
+      !/^(?:page\s+\d|ch\d{2}\s*\d|iban\b|monnaie\b|montant\b|total\s+tva|tva\s+\d)/i.test(l) &&
+      !/^(?:payable\s+[àa]|rue|npa\s+localit[eé]|type\s+r[eé]f[eé]rence|r[eé]f[eé]rence|communication)\s*:/i.test(
+        l,
+      ) &&
       !/^commune\s+de\b/i.test(l),
   );
 
@@ -141,6 +160,18 @@ function adaptPreviousLabel(
     }
   }
 
+  // Si la facture précédente était un acompte et que la nouvelle est le solde final
+  if (
+    detection.kindHint === 'solde' &&
+    /\b(?:(\d+)(?:er|e|ème)?\s+)?acompte(?:\s*(?:n°|no\.?|#)?\s*\d+)?\b/i.test(adapted)
+  ) {
+    adapted = adapted.replace(
+      /\b(?:(\d+)(?:er|e|ème)?\s+)?acompte(?:\s*(?:n°|no\.?|#)?\s*\d+)?\b/i,
+      'Solde final',
+    );
+    return adapted.slice(0, 120);
+  }
+
   // Si la facture précédente portait un libellé générique et la nouvelle indique une période/acompte précis
   const suffix =
     detection.periodText ||
@@ -175,8 +206,11 @@ export function extractNatureFromMiddleBody(bodyText: string, supplierName: stri
         (l) =>
           l.length >= 6 &&
           l.length <= 95 &&
+          !/^[=-]{2,}/.test(l) &&
           !l.toUpperCase().includes(supplierName.toUpperCase()) &&
-          !/^(facture|date|échéance|echeance|n°|no\.|total|montant|chf|eur|\d{4}\s)/i.test(l),
+          !/^(facture|date|échéance|echeance|n°|no\.|total|montant|chf|eur|\d{4}\s|case\s+postale|cp\s+\d|t[eé]l|fax|e-?mail|www\.|http|che-\d|ide\s|uid\s|madame|monsieur|administration\s+communale|bourse\s+communale|payable\s+[àa]|payable\s+par|swiss\s+qr)/i.test(
+            l,
+          ),
       );
     nature = lines[0] || 'Prestation fournisseur';
   }
@@ -211,6 +245,46 @@ export function extractNatureFromMiddleBody(bodyText: string, supplierName: stri
 }
 
 /**
+ * Construit la « Description courte (pour nom de fichier) » en reprenant les éléments principaux
+ * du libellé d'écriture Crésus Comptabilité suivis de « CHF <montant> » (point 27).
+ */
+export function buildFileShortDescription(params: {
+  cresusLabel: string;
+  amount?: number;
+  currency?: string;
+}): string {
+  const ccy = (params.currency || 'CHF').trim().toUpperCase() === 'EUR' ? 'EUR' : 'CHF';
+  const amountSuffix =
+    typeof params.amount === 'number' && Number.isFinite(params.amount)
+      ? `${ccy} ${params.amount.toFixed(2)}`
+      : '';
+
+  let base = (params.cresusLabel || '')
+    .replace(/\s+(?:CHF|EUR)\s*[\d'’\s]+[.,]\d{2}\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!base) {
+    return amountSuffix || 'Facture';
+  }
+
+  // Condenser les mots de remplissage si le libellé dépasse 72 caractères tout en gardant fournisseur + objet principal
+  if (base.length > 72) {
+    base = base
+      .replace(/\b(?:Prestation|Consommation\s+[eé]lectrique|Frais\s+de|Facture\s+(?:de|pour))\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  if (base.length > 72) {
+    const cut = base.slice(0, 72);
+    const lastSpace = cut.lastIndexOf(' ');
+    base = (lastSpace > 40 ? cut.slice(0, lastSpace) : cut).trim();
+  }
+
+  return amountSuffix ? `${base} ${amountSuffix}` : base;
+}
+
+/**
  * Construit le libellé d'écriture comptable selon le cahier des charges (point 21) :
  * - Si dépense récurrente / période / acompte et qu'une facture précédente existe pour ce fournisseur :
  *   copie et adapte le libellé de la dernière facture.
@@ -221,10 +295,13 @@ export function buildCresusAccountingLabel(params: {
   pageText: string;
   previousInvoice?: Pick<ProcessedInvoiceRecord, 'description' | 'cresusLabel' | 'debitAccount'> | null;
   natureHint?: string;
+  amount?: number;
+  currency?: string;
 }): {
   cresusLabel: string;
   description: string;
   adaptedFromPrevious: boolean;
+  isRecurringOrPeriod: boolean;
 } {
   const supplier = (params.supplierNameBvr || 'Fournisseur').trim();
   const body = extractInvoiceMiddleBody(params.pageText);
@@ -235,28 +312,36 @@ export function buildCresusAccountingLabel(params: {
       params.previousInvoice.cresusLabel ||
       `${supplier} - ${params.previousInvoice.description}`
     ).trim();
-    const adaptedLabel = adaptPreviousLabel(prevBase, body, supplier, detection);
-    const dashIdx = adaptedLabel.indexOf(' - ');
-    const shortDesc =
-      dashIdx >= 0 ? adaptedLabel.slice(dashIdx + 3).trim() : adaptedLabel;
+    const adaptedLabel = adaptPreviousLabel(prevBase, body, supplier, detection).slice(0, 120);
 
     return {
-      cresusLabel: adaptedLabel.slice(0, 120),
-      description: shortDesc.slice(0, 60),
+      cresusLabel: adaptedLabel,
+      description: buildFileShortDescription({
+        cresusLabel: adaptedLabel,
+        amount: params.amount,
+        currency: params.currency,
+      }),
       adaptedFromPrevious: true,
+      isRecurringOrPeriod: true,
     };
   }
 
+  const cleanNatureHint = stripSyntheticQrMarkers(params.natureHint || '').replace(/\s+/g, ' ').trim();
   const bodyNature = extractNatureFromMiddleBody(body, supplier);
   const nature =
     bodyNature && bodyNature !== 'Prestation fournisseur'
       ? bodyNature
-      : (params.natureHint || '').trim() || bodyNature;
-  const fullLabel = `${supplier} - ${nature}`.replace(/\s+/g, ' ').trim();
+      : cleanNatureHint || bodyNature;
+  const fullLabel = `${supplier} - ${nature}`.replace(/\s+/g, ' ').trim().slice(0, 120);
 
   return {
-    cresusLabel: fullLabel.slice(0, 120),
-    description: nature.slice(0, 60),
+    cresusLabel: fullLabel,
+    description: buildFileShortDescription({
+      cresusLabel: fullLabel,
+      amount: params.amount,
+      currency: params.currency,
+    }),
     adaptedFromPrevious: false,
+    isRecurringOrPeriod: detection.isRecurringOrPeriod,
   };
 }

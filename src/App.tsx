@@ -11,6 +11,10 @@ import { SettingsView } from './components/SettingsView';
 import { DuplicatesView } from './components/DuplicatesView';
 import { DockerModal } from './components/DockerModal';
 import { DEFAULT_COMMUNE_SETTINGS, DEFAULT_MCH2_ACCOUNTS } from './lib/mch2Defaults';
+import {
+  getInvoiceValidationErrors,
+  validateDebtorSettingsForOpae,
+} from './lib/swissValidation';
 import type {
   AnalyzeProgressEvent,
   CommuneSettings,
@@ -221,17 +225,33 @@ export default function App() {
     const currentIndex = invoices.findIndex((i) => i.id === selectedInvoiceId);
     if (currentIndex === -1) return;
 
+    const current = invoices[currentIndex];
+    const errors = getInvoiceValidationErrors(current);
+    if (errors.length > 0) {
+      setExportNotice({
+        type: 'error',
+        text: `Validation bloquée pour "${current.supplierName || 'facture courante'}" : ${errors[0]}`,
+      });
+      return;
+    }
+
+    setExportNotice(null);
     const nextInvoices = invoices.map((item, idx) =>
       idx === currentIndex ? { ...item, status: 'validated' as const } : item,
     );
     setInvoices(nextInvoices);
 
     // Aller automatiquement à la prochaine facture non validée/exclue
-    const nextPending = nextInvoices.find(
+    const nextPendingAfter = nextInvoices.find(
       (item, idx) => idx > currentIndex && item.status !== 'validated' && item.status !== 'excluded',
     );
-    if (nextPending) {
-      setSelectedInvoiceId(nextPending.id);
+    const firstRemainingPending = nextInvoices.find(
+      (item) => item.status !== 'validated' && item.status !== 'excluded',
+    );
+    if (nextPendingAfter) {
+      setSelectedInvoiceId(nextPendingAfter.id);
+    } else if (firstRemainingPending) {
+      setSelectedInvoiceId(firstRemainingPending.id);
     } else if (currentIndex < nextInvoices.length - 1) {
       setSelectedInvoiceId(nextInvoices[currentIndex + 1].id);
     }
@@ -252,6 +272,14 @@ export default function App() {
 
   const handleExportZip = async () => {
     if (!pdfBytes) return;
+    const debtorErrors = validateDebtorSettingsForOpae(settings);
+    if (debtorErrors.length > 0) {
+      setExportNotice({
+        type: 'error',
+        text: `Paramètres communaux incomplets pour OPAE SPS 2026 : ${debtorErrors[0]} (onglet Paramètres).`,
+      });
+      return;
+    }
     setIsExporting(true);
     setExportNotice(null);
     try {

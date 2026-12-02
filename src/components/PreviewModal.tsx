@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { X, Download } from 'lucide-react';
 import { generateCresusImportTxt } from '../lib/cresusExport';
 import { generateOpaePain001Xml } from '../lib/opaeXml';
-import { buildInvoicePdfFilename } from '../lib/swissValidation';
+import { buildInvoicePdfFilename, validateDebtorSettingsForOpae } from '../lib/swissValidation';
 import type { CommuneSettings, ExtractedInvoice } from '../lib/types';
 
 interface PreviewModalProps {
@@ -28,6 +28,7 @@ export function PreviewModal({
   const excluded = invoices.filter((i) => i.status !== 'validated');
   const cresusTxt = generateCresusImportTxt(validated, settings);
   const opaeXml = generateOpaePain001Xml(validated, settings);
+  const debtorErrors = validateDebtorSettingsForOpae(settings);
 
   return (
     <div
@@ -115,8 +116,13 @@ export function PreviewModal({
             <div className="space-y-2">
               <p className="text-xs text-slate-600">
                 Ordre de paiement PostFinance ISO 20022 conforme aux directives suisses{' '}
-                <span className="font-mono">pain.001.001.09.ch.03</span>.
+                <span className="font-mono">pain.001.001.09.ch.03</span> (SIX SPS 2026).
               </p>
+              {debtorErrors.length > 0 && (
+                <div className="p-2.5 bg-amber-50 border border-amber-200 rounded text-xs text-amber-900">
+                  Attention (Paramètres commune) : {debtorErrors.join(' · ')}
+                </div>
+              )}
               <pre className="p-4 bg-white border border-slate-200 rounded-md text-xs font-mono text-slate-800 overflow-x-auto whitespace-pre">
                 {opaeXml}
               </pre>

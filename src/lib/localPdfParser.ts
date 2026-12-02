@@ -1,4 +1,5 @@
 import { buildCresusAccountingLabel } from './labelBuilder';
+import { resolveMch2DebitAccount } from './mch2Matcher';
 import {
   normalizeIban,
   normalizeQrReference,
@@ -20,57 +21,6 @@ export interface PageText {
   text: string;
   qrData?: SwissQrBillData | null;
   ocrUsed?: boolean;
-}
-
-const MCH2_KEYWORD_RULES: Array<{ pattern: RegExp; code: string }> = [
-  { pattern: /(?:eclairage|éclair|electric|électri|energie|énergie|chauffage|mazout|gaz|eau\s+potable|romande\s+energie|groupe\s+e)/i, code: '3120' },
-  { pattern: /(?:vehicule|véhicule|garage|pneu|vidange|carburant|voirie|tracteur|machine)/i, code: '3151' },
-  { pattern: /(?:papeterie|papier|classeur|toner|fourniture|bureau|greffe)/i, code: '3100' },
-  { pattern: /(?:imprim|publication|feuille\s+des\s+avis|annonce)/i, code: '3101' },
-  { pattern: /(?:logiciel|licence|abonnement\s+it|microsoft|cresus|cloud|saas)/i, code: '3118' },
-  { pattern: /(?:informatique|ordinateur|imprimante|serveur|téléphonie|telephonie|maintenance\s+it|swisscom)/i, code: '3158' },
-  { pattern: /(?:nettoyage|conciergerie|college|collège|batiment|bâtiment|toiture|menuiserie|peinture)/i, code: '3144' },
-  { pattern: /(?:route|enrobe|enrobé|deneigement|déneigement|trottoir|signalisation)/i, code: '3141' },
-  { pattern: /(?:egout|égout|epuration|épuration|canalisation|step)/i, code: '3143' },
-  { pattern: /(?:honoraire|geometre|géomètre|architecte|ingenieur|ingénieur|avocat|fiduciaire|notaire|expert)/i, code: '3132' },
-  { pattern: /(?:assurance|eca|rc\s|responsabilite\s+civile)/i, code: '3134' },
-  { pattern: /(?:poste|affranchissement|timbre|port)/i, code: '3180' },
-];
-
-function suggestMch2Account(
-  text: string,
-  supplierName: string,
-  iban: string,
-  mch2Accounts: Mch2Account[],
-  supplierRules: Array<{
-    supplierKey: string;
-    supplierName: string;
-    debitAccount: string;
-    defaultDescription: string;
-  }>,
-): { code: string; descriptionHint?: string } {
-  const normSupplier = supplierName.trim().toUpperCase();
-  const matchedRule = supplierRules.find((r) => {
-    const ruleName = r.supplierName.trim().toUpperCase();
-    if (ruleName === normSupplier) return true;
-    if (iban && r.supplierKey === iban && normSupplier && ruleName) {
-      const firstWord = normSupplier.split(/\s+/)[0];
-      return firstWord.length >= 3 && ruleName.includes(firstWord);
-    }
-    return false;
-  });
-  if (matchedRule) {
-    return { code: matchedRule.debitAccount, descriptionHint: matchedRule.defaultDescription };
-  }
-
-  const activeCodes = new Set(mch2Accounts.filter((a) => a.active).map((a) => a.code));
-  const combined = `${supplierName} ${text}`;
-  for (const rule of MCH2_KEYWORD_RULES) {
-    if (rule.pattern.test(combined) && activeCodes.has(rule.code)) {
-      return { code: rule.code };
-    }
-  }
-  return { code: activeCodes.has('3130') ? '3130' : mch2Accounts[0]?.code || '3130' };
 }
 
 function parseSwissDateToIso(raw: string): string | null {
@@ -195,13 +145,125 @@ function extractInvoiceNumber(text: string, fallbackIndex: number): string {
   return `F-${fallbackIndex}`;
 }
 
-function extractSupplierInfo(text: string, fallbackIndex: number): {
+function isDebtorLocation(
+  line: string,
+  postalCode?: string,
+  debtorSettings?: { communeName?: string; postalCode?: string; city?: string },
+): boolean {
+  const norm = line
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (debtorSettings?.postalCode && postalCode === debtorSettings.postalCode) {
+    return true;
+  }
+  if (debtorSettings?.city) {
+    const cityToken = debtorSettings.city
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .split(/[\s-]+/)[0];
+    if (cityToken && cityToken.length >= 4 && norm.includes(cityToken.slice(0, 5))) {
+      return true;
+    }
+  }
+  if (/commune\s+de\b|bourse\s+communale|administration\s+communale/i.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
+function isNoiseSupplierLine(
+  line: string,
+  debtorSettings?: { communeName?: string; postalCode?: string; city?: string },
+): boolean {
+  if (!line || line.length < 3 || line.length > 70) return true;
+  if (/^[=-]{2,}/.test(line)) return true;
+  if (/^(?:page|facture|suite|section|compte|payable|monnaie|montant|r[eé]c[eé]piss[eé]|r[eé]f[eé]rence|information|echeance|[eé]ch[eé]ance|date|client|destinataire|objet|total)\b/i.test(line)) {
+    return true;
+  }
+  if (/^(?:\d+\s+)?(?:n°|no\.?|nr\.?)\s*(?:de\s*)?(?:facture|client|pi[eè]ce|tva|ide)\b/i.test(line)) {
+    return true;
+  }
+  if (/^(?:\d+(?:er|e|ème)?\s+[eé]tage|case\s+postale|cp\s+\d)\b/i.test(line)) {
+    return true;
+  }
+  if (/^swiss\s+(?:qr|payment)\b/i.test(line)) return true;
+  if (/^(?:CH|LI)\d{2}/i.test(line.replace(/\s+/g, ''))) return true;
+  if (/^\d{4}\s+/.test(line)) return true;
+  if (isDebtorLocation(line, undefined, debtorSettings)) return true;
+  return false;
+}
+
+function extractCreditorFromQrSlipText(
+  text: string,
+  debtorSettings?: { communeName?: string; postalCode?: string; city?: string },
+): {
+  supplierName: string;
+  supplierStreet: string;
+  supplierPostalCode: string;
+  supplierCity: string;
+} | null {
+  const slipMatch = /(?:Compte\s*\/\s*Payable\s+[àa]|Payable\s+[àa])\s*:?\s*([\s\S]{10,450}?)(?=(?:R[eé]f[eé]rence|Payable\s+par|Informations?\s+suppl|Monnaie|Montant|Point\s+d'acceptation|$))/i.exec(
+    text,
+  );
+  if (!slipMatch) return null;
+
+  const rawLines = slipMatch[1]
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(
+      (l) =>
+        l.length >= 2 &&
+        !/^={2,}/.test(l) &&
+        !/^(?:CH|LI)\s*\d{2}/i.test(l) &&
+        !/^(?:IBAN|Type\s+r[eé]f[eé]rence)\s*:/i.test(l),
+    );
+
+  if (rawLines.length === 0) return null;
+
+  let supplierName = '';
+  let supplierStreet = '';
+  let supplierPostalCode = '';
+  let supplierCity = '';
+
+  for (const l of rawLines) {
+    const npaCity = /^(\d{4})\s+([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ0-9.\- ]{1,35})$/.exec(l);
+    if (npaCity && !isDebtorLocation(l, npaCity[1], debtorSettings)) {
+      supplierPostalCode = npaCity[1].trim();
+      supplierCity = npaCity[2].trim();
+      continue;
+    }
+    if (!supplierName && !isNoiseSupplierLine(l, debtorSettings)) {
+      supplierName = l;
+      continue;
+    }
+    if (supplierName && !supplierStreet && !npaCity && !isDebtorLocation(l, undefined, debtorSettings)) {
+      supplierStreet = l;
+    }
+  }
+
+  if (!supplierName) return null;
+  return { supplierName, supplierStreet, supplierPostalCode, supplierCity };
+}
+
+function extractSupplierInfo(
+  text: string,
+  fallbackIndex: number,
+  debtorSettings?: { communeName?: string; postalCode?: string; city?: string },
+): {
   supplierName: string;
   supplierStreet: string;
   supplierPostalCode: string;
   supplierCity: string;
 } {
-  // Chercher la ligne "Compte / Payable à" dans la QR-facture, sinon les premières lignes du document
+  // 1. Priorité au bloc "Compte / Payable à" du bulletin QR-facture s'il est lisible par OCR
+  const slipInfo = extractCreditorFromQrSlipText(text, debtorSettings);
+  if (slipInfo && slipInfo.supplierName) {
+    return slipInfo;
+  }
+
+  // 2. Sinon analyser les lignes utiles hors en-tête communal / numéros de facture
   const lines = text
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -212,30 +274,44 @@ function extractSupplierInfo(text: string, fallbackIndex: number): {
   let supplierPostalCode = '';
   let supplierCity = '';
 
-  const firstUseful = lines.find(
-    (l) =>
-      !/^(page|facture|suite|section|compte|payable|monnaie|montant|swiss)/i.test(l) &&
-      !/^CH\d{2}/i.test(l) &&
-      l.length >= 3 &&
-      l.length <= 65,
-  );
+  const firstUseful = lines.find((l) => !isNoiseSupplierLine(l, debtorSettings));
   if (firstUseful) {
     supplierName = firstUseful
       .replace(/\s+(?:—|-)?\s*Suite\s+facture.*$/i, '')
       .trim();
   }
 
-  // Chercher un couple NPA (4 chiffres suisses) + Localité
-  const npaMatch = /([^,\n]{3,50}),\s*(\d{4})\s+([A-Za-zÀ-ÖØ-öø-ÿ\-\s]{2,35})/.exec(text);
-  if (npaMatch) {
-    supplierStreet = npaMatch[1].trim();
-    supplierPostalCode = npaMatch[2].trim();
-    supplierCity = npaMatch[3].trim().split(/\s{2,}/)[0];
-  } else {
-    const npaOnly = /\b(\d{4})\s+([A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ\-]{2,30})\b/.exec(text);
-    if (npaOnly) {
-      supplierPostalCode = npaOnly[1];
-      supplierCity = npaOnly[2];
+  // Chercher un couple NPA (4 chiffres suisses) + Localité qui n'appartient pas au débiteur
+  const commaMatches = text.matchAll(
+    /([^,\n]{3,50}),[ \t]*(\d{4})[ \t]+([A-Za-zÀ-ÖØ-öø-ÿ\- ]{2,35})/g,
+  );
+  for (const m of commaMatches) {
+    const candidateStreet = m[1].trim();
+    const candidateNpa = m[2].trim();
+    const candidateCity = m[3].trim().split(/\s{2,}/)[0];
+    if (
+      !isDebtorLocation(`${candidateStreet} ${candidateCity}`, candidateNpa, debtorSettings) &&
+      !/^={2,}/.test(candidateStreet)
+    ) {
+      supplierStreet = candidateStreet;
+      supplierPostalCode = candidateNpa;
+      supplierCity = candidateCity;
+      break;
+    }
+  }
+
+  if (!supplierPostalCode) {
+    const npaMatches = text.matchAll(
+      /\b(\d{4})\s+([A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ\- ]{2,32})\b/g,
+    );
+    for (const m of npaMatches) {
+      const candidateNpa = m[1].trim();
+      const candidateCity = m[2].trim().split(/\s{2,}|\n/)[0].trim();
+      if (!isDebtorLocation(candidateCity, candidateNpa, debtorSettings)) {
+        supplierPostalCode = candidateNpa;
+        supplierCity = candidateCity;
+        break;
+      }
     }
   }
 
@@ -400,7 +476,11 @@ export function parseInvoicesFromPageTexts(params: {
     const currency = qr?.currency || textAmount.currency;
 
     const invoiceNumber = extractInvoiceNumber(text, idx + 1);
-    const textSupplier = extractSupplierInfo(text, idx + 1);
+    const textSupplier = extractSupplierInfo(text, idx + 1, {
+      communeName: params.settings.communeName,
+      postalCode: params.settings.postalCode,
+      city: params.settings.city,
+    });
     const supplierName = qr?.creditorName || textSupplier.supplierName;
     const supplierStreet = qr?.creditorStreet || textSupplier.supplierStreet;
     const supplierPostalCode = qr?.creditorPostalCode || textSupplier.supplierPostalCode;
@@ -408,14 +488,6 @@ export function parseInvoicesFromPageTexts(params: {
 
     const dates = extractAllDatesIso(text);
     const dueDate = dates[1] || dates[0] || chosenPaymentDate;
-
-    const mch2Suggestion = suggestMch2Account(
-      text,
-      supplierName,
-      iban,
-      params.mch2Accounts,
-      params.supplierRules,
-    );
 
     const normSupplier = supplierName.trim().toUpperCase();
     const previousInvoice = (params.recentInvoices || []).find((rec) => {
@@ -428,12 +500,36 @@ export function parseInvoicesFromPageTexts(params: {
       return false;
     });
 
-    const labelInfo = buildCresusAccountingLabel({
+    const prelimLabel = buildCresusAccountingLabel({
       supplierNameBvr: supplierName,
       pageText: text,
       previousInvoice,
-      natureHint: mch2Suggestion.descriptionHint || qr?.unstructuredMessage || undefined,
+      natureHint: qr?.unstructuredMessage || undefined,
+      amount,
+      currency,
     });
+
+    const mch2Suggestion = resolveMch2DebitAccount({
+      supplierName,
+      text,
+      iban,
+      mch2Accounts: params.mch2Accounts,
+      supplierRules: params.supplierRules,
+      previousInvoice,
+      isRecurringOrPeriod: prelimLabel.isRecurringOrPeriod,
+    });
+
+    const labelInfo =
+      mch2Suggestion.descriptionHint && !prelimLabel.adaptedFromPrevious && prelimLabel.description.startsWith(`${supplierName} - Prestation fournisseur`)
+        ? buildCresusAccountingLabel({
+            supplierNameBvr: supplierName,
+            pageText: text,
+            previousInvoice,
+            natureHint: mch2Suggestion.descriptionHint,
+            amount,
+            currency,
+          })
+        : prelimLabel;
 
     const sourceLabel = group.ocrUsed
       ? qr
@@ -460,13 +556,13 @@ export function parseInvoicesFromPageTexts(params: {
       currency,
       description: labelInfo.description,
       debitAccount: mch2Suggestion.code,
-      creditAccount: params.settings.defaultCreditAccount || '2000',
+      creditAccount: params.settings.defaultCreditAccount || '9101',
       cresusLabel: labelInfo.cresusLabel,
       status: 'pending',
       duplicateMatch: null,
-      confidenceNote: labelInfo.adaptedFromPrevious
-        ? `${sourceLabel} Libellé adapté de la facture précédente.`
-        : sourceLabel,
+      confidenceNote: `${sourceLabel} ${mch2Suggestion.reason}.${
+        labelInfo.adaptedFromPrevious ? ' Libellé adapté de la facture précédente.' : ''
+      }`,
     };
   });
 }

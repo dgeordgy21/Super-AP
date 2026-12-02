@@ -41,11 +41,11 @@ export function getDb(): Database.Database {
       default_credit_account TEXT NOT NULL,
       cresus_separator TEXT NOT NULL,
       cresus_date_format TEXT NOT NULL,
-      cresus_include_header INTEGER NOT NULL DEFAULT 0,
+      cresus_include_header INTEGER NOT NULL DEFAULT 1,
       fiscal_year INTEGER NOT NULL,
-      analysis_provider TEXT NOT NULL DEFAULT 'ollama',
+      analysis_provider TEXT NOT NULL DEFAULT 'local_rules',
       ollama_url TEXT NOT NULL DEFAULT 'http://localhost:11434',
-      ollama_model TEXT NOT NULL DEFAULT 'qwen2.5:3b'
+      ollama_model TEXT NOT NULL DEFAULT 'qwen2.5:1.5b'
     );
 
     CREATE TABLE IF NOT EXISTS mch2_accounts (
@@ -105,9 +105,11 @@ export function getDb(): Database.Database {
   }
 
   const envProvider =
-    process.env.AI_PROVIDER === 'local_rules'
-      ? 'local_rules'
-      : DEFAULT_COMMUNE_SETTINGS.analysisProvider;
+    process.env.AI_PROVIDER === 'ollama'
+      ? 'ollama'
+      : process.env.AI_PROVIDER === 'local_rules'
+        ? 'local_rules'
+        : DEFAULT_COMMUNE_SETTINGS.analysisProvider;
   const envOllamaUrl = process.env.OLLAMA_BASE_URL || DEFAULT_COMMUNE_SETTINGS.ollamaUrl;
   const envOllamaModel = process.env.OLLAMA_MODEL || DEFAULT_COMMUNE_SETTINGS.ollamaModel;
 
@@ -138,9 +140,37 @@ export function getDb(): Database.Database {
       envOllamaModel,
     );
   } else {
-    db.prepare('UPDATE commune_settings SET iban = ? WHERE id = 1 AND iban = ?').run(
+    // Migration douce si la ligne contenait encore l'ancien modèle par défaut non personnalisé
+    db.prepare(`
+      UPDATE commune_settings SET
+        commune_name = ?,
+        street = ?,
+        postal_code = ?,
+        city = ?,
+        iban = ?,
+        bic = ?,
+        default_credit_account = ?,
+        cresus_separator = ?,
+        cresus_date_format = ?,
+        cresus_include_header = ?,
+        fiscal_year = ?,
+        analysis_provider = ?
+      WHERE id = 1
+        AND commune_name = 'Commune de Mont-sur-Vaud'
+        AND iban IN ('CH5809000000100045678', 'CH9309000000100045678')
+    `).run(
+      DEFAULT_COMMUNE_SETTINGS.communeName,
+      DEFAULT_COMMUNE_SETTINGS.street,
+      DEFAULT_COMMUNE_SETTINGS.postalCode,
+      DEFAULT_COMMUNE_SETTINGS.city,
       DEFAULT_COMMUNE_SETTINGS.iban,
-      'CH9309000000100045678',
+      DEFAULT_COMMUNE_SETTINGS.bic,
+      DEFAULT_COMMUNE_SETTINGS.defaultCreditAccount,
+      DEFAULT_COMMUNE_SETTINGS.cresusSeparator,
+      DEFAULT_COMMUNE_SETTINGS.cresusDateFormat,
+      DEFAULT_COMMUNE_SETTINGS.cresusIncludeHeader ? 1 : 0,
+      DEFAULT_COMMUNE_SETTINGS.fiscalYear,
+      envProvider,
     );
   }
 
@@ -156,6 +186,10 @@ export function getDb(): Database.Database {
       }
     });
     seedMany(DEFAULT_MCH2_ACCOUNTS);
+  } else {
+    db.prepare(
+      'INSERT OR IGNORE INTO mch2_accounts (code, label, category, active) VALUES (?, ?, ?, ?)',
+    ).run('9101', 'Compte transitoire / Bourse communale', '9 - Clôture et comptes transitoires', 1);
   }
 
   // Initialiser une empreinte historique de démonstration (sans aucun PDF stocké) si la base vient d'être créée

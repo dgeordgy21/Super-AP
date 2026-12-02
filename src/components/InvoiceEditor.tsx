@@ -7,6 +7,7 @@ import {
   ChevronRight,
   FileText,
 } from 'lucide-react';
+import { buildFileShortDescription } from '../lib/labelBuilder';
 import {
   buildInvoicePdfFilename,
   getInvoiceValidationErrors,
@@ -57,6 +58,24 @@ export function InvoiceEditor({
     });
   };
 
+  const updateWithSyncedDescription = (patch: Partial<ExtractedInvoice>) => {
+    const prevAuto = buildFileShortDescription({
+      cresusLabel: invoice.cresusLabel,
+      amount: invoice.amount,
+      currency: invoice.currency,
+    });
+    const nextInvoice = { ...invoice, ...patch };
+    const wasSynced = !invoice.description.trim() || invoice.description.trim() === prevAuto;
+    if (wasSynced) {
+      nextInvoice.description = buildFileShortDescription({
+        cresusLabel: nextInvoice.cresusLabel,
+        amount: nextInvoice.amount,
+        currency: nextInvoice.currency,
+      });
+    }
+    onChange(nextInvoice);
+  };
+
   return (
     <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-6">
       {/* En-tête de la facture active */}
@@ -71,21 +90,6 @@ export function InvoiceEditor({
           {invoice.confidenceNote && (
             <p className="text-xs text-slate-600 mt-1">{invoice.confidenceNote}</p>
           )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => updateField('status', invoice.status === 'excluded' ? 'pending' : 'excluded')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
-              invoice.status === 'excluded'
-                ? 'bg-slate-800 text-white border-slate-800'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            <Ban className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{invoice.status === 'excluded' ? 'Exclue du lot' : 'Exclure'}</span>
-          </button>
         </div>
       </div>
 
@@ -179,9 +183,27 @@ export function InvoiceEditor({
           </div>
 
           <div className="col-span-2">
-            <label htmlFor="inv-description" className="block text-xs font-medium text-slate-700 mb-1">
-              Description courte (pour nom de fichier)
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label htmlFor="inv-description" className="block text-xs font-medium text-slate-700">
+                Description courte (pour nom de fichier)
+              </label>
+              <button
+                type="button"
+                onClick={() =>
+                  updateField(
+                    'description',
+                    buildFileShortDescription({
+                      cresusLabel: invoice.cresusLabel,
+                      amount: invoice.amount,
+                      currency: invoice.currency,
+                    }),
+                  )
+                }
+                className="text-[11px] font-medium text-emerald-800 hover:underline cursor-pointer"
+              >
+                Reprendre libellé + {invoice.currency}
+              </button>
+            </div>
             <input
               id="inv-description"
               type="text"
@@ -251,7 +273,7 @@ export function InvoiceEditor({
                 step="0.05"
                 min="0"
                 value={invoice.amount}
-                onChange={(e) => updateField('amount', Number(e.target.value) || 0)}
+                onChange={(e) => updateWithSyncedDescription({ amount: Number(e.target.value) || 0 })}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums text-right border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-800/30 focus:border-emerald-800"
               />
             </div>
@@ -262,7 +284,9 @@ export function InvoiceEditor({
               <select
                 id="inv-ccy"
                 value={invoice.currency}
-                onChange={(e) => updateField('currency', e.target.value === 'EUR' ? 'EUR' : 'CHF')}
+                onChange={(e) =>
+                  updateWithSyncedDescription({ currency: e.target.value === 'EUR' ? 'EUR' : 'CHF' })
+                }
                 className="w-full px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-emerald-800/30 focus:border-emerald-800"
               >
                 <option value="CHF">CHF</option>
@@ -327,7 +351,7 @@ export function InvoiceEditor({
             id="inv-cresus-label"
             type="text"
             value={invoice.cresusLabel}
-            onChange={(e) => updateField('cresusLabel', e.target.value)}
+            onChange={(e) => updateWithSyncedDescription({ cresusLabel: e.target.value })}
             className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-800/30 focus:border-emerald-800"
           />
         </div>
@@ -389,26 +413,34 @@ export function InvoiceEditor({
           <div className="flex gap-2">
             <div className="w-24 shrink-0">
               <label htmlFor="inv-npa" className="block text-xs font-medium text-slate-700 mb-1">
-                NPA
+                NPA *
               </label>
               <input
                 id="inv-npa"
                 type="text"
                 value={invoice.supplierPostalCode}
                 onChange={(e) => updateField('supplierPostalCode', e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-800/30 focus:border-emerald-800"
+                className={`w-full px-3 py-2 text-sm font-mono border rounded-md focus:outline-none focus:ring-2 ${
+                  invoice.supplierPostalCode.trim()
+                    ? 'border-slate-300 focus:ring-emerald-800/30 focus:border-emerald-800'
+                    : 'border-amber-400 bg-amber-50/40 focus:ring-amber-500/30'
+                }`}
               />
             </div>
             <div className="flex-1 min-w-0">
               <label htmlFor="inv-city" className="block text-xs font-medium text-slate-700 mb-1">
-                Localité
+                Localité (SPS 2026) *
               </label>
               <input
                 id="inv-city"
                 type="text"
                 value={invoice.supplierCity}
                 onChange={(e) => updateField('supplierCity', e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-800/30 focus:border-emerald-800"
+                className={`w-full px-3 py-2 text-sm border rounded-md focus:outline-none focus:ring-2 ${
+                  invoice.supplierCity.trim()
+                    ? 'border-slate-300 focus:ring-emerald-800/30 focus:border-emerald-800'
+                    : 'border-amber-400 bg-amber-50/40 focus:ring-amber-500/30'
+                }`}
               />
             </div>
           </div>
@@ -484,26 +516,45 @@ export function InvoiceEditor({
         </div>
       </section>
 
-      {/* Résumé des erreurs bloquantes éventuelles */}
-      {validationErrors.length > 0 && invoice.status !== 'excluded' && (
-        <div className="p-3 bg-amber-50 border border-amber-200 rounded-md text-xs text-amber-900 space-y-1">
-          <p className="font-semibold">Points à corriger avant validation :</p>
-          <ul className="list-disc pl-4 space-y-0.5">
-            {validationErrors.map((err) => (
-              <li key={err}>{err}</li>
-            ))}
-          </ul>
-        </div>
+      {/* Contrôle de conformité obligatoire avant validation et passage à la facture suivante */}
+      {invoice.status !== 'excluded' && (
+        validationErrors.length > 0 ? (
+          <div
+            role="alert"
+            className="p-3.5 bg-amber-50 border border-amber-300 rounded-md text-xs text-amber-950 space-y-1.5"
+          >
+            <p className="font-semibold">
+              Vérification bloquante ({validationErrors.length} anomalie{validationErrors.length > 1 ? 's' : ''}) — Correction requise avant validation :
+            </p>
+            <ul className="list-disc pl-4 space-y-0.5">
+              {validationErrors.map((err) => (
+                <li key={err}>{err}</li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-md text-xs text-emerald-950 flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+              <span>Facture conforme avant validation :</span>
+            </span>
+            <span>Écriture Crésus MCH2 complète</span>
+            <span>·</span>
+            <span>OPAE pain.001.001.09.ch.03 (SPS 2026)</span>
+            <span>·</span>
+            <span>Anti-doublon vérifié</span>
+          </div>
+        )
       )}
 
-      {/* Pied d'édition : navigation & validation */}
-      <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+      {/* Pied d'édition : navigation, exclusion et validation */}
+      <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             disabled={index <= 0}
             onClick={onPrev}
-            className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+            className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
           >
             <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Précédente</span>
@@ -512,12 +563,25 @@ export function InvoiceEditor({
             type="button"
             disabled={index >= totalCount - 1}
             onClick={onNext}
-            className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+            className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
           >
             <span>Suivante</span>
             <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => updateField('status', invoice.status === 'excluded' ? 'pending' : 'excluded')}
+          className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+            invoice.status === 'excluded'
+              ? 'bg-slate-800 text-white border-slate-800'
+              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>{invoice.status === 'excluded' ? 'Exclue du lot' : 'Exclure'}</span>
+        </button>
 
         <button
           type="button"

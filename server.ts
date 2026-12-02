@@ -34,7 +34,10 @@ import { generateCresusImportTxt } from './src/lib/cresusExport';
 import { parseInvoicesFromPageTexts } from './src/lib/localPdfParser';
 import { parseMch2WindowsTabTxt } from './src/lib/mch2Import';
 import { generateOpaePain001Xml } from './src/lib/opaeXml';
-import { getInvoiceValidationErrors } from './src/lib/swissValidation';
+import {
+  getInvoiceValidationErrors,
+  validateDebtorSettingsForOpae,
+} from './src/lib/swissValidation';
 import type {
   AnalyzeProgressEvent,
   CommuneSettings,
@@ -446,6 +449,14 @@ app.post('/api/invoices/export-zip', upload.single('pdf'), async (req, res) => {
     }
 
     const settings = getCommuneSettings();
+    const debtorErrors = validateDebtorSettingsForOpae(settings);
+    if (debtorErrors.length > 0) {
+      res.status(400).json({
+        error: `Paramètres communaux non conformes OPAE SPS 2026 : ${debtorErrors[0]}`,
+      });
+      return;
+    }
+
     const batchDate = new Date().toISOString().slice(0, 10);
     const batchRef = `LOT-${batchDate}-${String(Date.now()).slice(-4)}`;
 
@@ -573,9 +584,14 @@ async function startServer() {
     }
   }
 
-  app.listen(port, '0.0.0.0', () => {
+  const httpServer = app.listen(port, '0.0.0.0', () => {
     logInfo('HTTP', `Serveur Bourse Vaud prêt sur http://0.0.0.0:${port} (NODE_ENV=${process.env.NODE_ENV || 'development'})`);
   });
+
+  // Désactiver le timeout HTTP par défaut (5 min sous Node 18+) pour les très gros PDF sous Ollama CPU
+  httpServer.requestTimeout = 0;
+  httpServer.headersTimeout = 0;
+  httpServer.keepAliveTimeout = 0;
 }
 
 startServer();

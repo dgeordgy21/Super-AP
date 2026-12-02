@@ -81,3 +81,84 @@ test('parseInvoicesFromPageTexts groups multi-page invoice and extracts Swiss QR
   assert.equal(invoices[1].debitAccount, '3151');
   assert.ok(invoices[1].cresusLabel.includes('GARAGE DU LEMAN SARL -'));
 });
+
+test('parseInvoicesFromPageTexts selects custom MCH2 account when supplier name is included in MCH2 label', () => {
+  const customAccounts = [
+    ...DEFAULT_MCH2_ACCOUNTS,
+    {
+      code: '3158.04',
+      label: 'Swisscom (Suisse) SA - Téléphonie administration',
+      category: '31 - Charges de biens et services',
+      active: true,
+    },
+  ];
+  const pages = [
+    {
+      pageNumber: 1,
+      text: [
+        'Swisscom (Suisse) SA',
+        'Alte Tiefenaustrasse 6, 3050 Berne',
+        'FACTURE N° SC-2026-4410',
+        'Objet : Abonnement téléphonie fixe commune du 01.11.2026 au 30.11.2026',
+        'TOTAL A PAYER : CHF 215.40',
+        'CH93 0076 2011 6238 5295 7',
+      ].join('\n'),
+    },
+  ];
+
+  const invoices = parseInvoicesFromPageTexts({
+    pages,
+    settings: DEFAULT_COMMUNE_SETTINGS,
+    mch2Accounts: customAccounts,
+    supplierRules: [],
+    paymentDate: '2026-12-10',
+  });
+
+  assert.equal(invoices.length, 1);
+  assert.equal(invoices[0].debitAccount, '3158.04');
+  assert.ok(invoices[0].cresusLabel.includes('Swisscom (Suisse) SA -'));
+  assert.ok(invoices[0].cresusLabel.includes('du 01.11.2026 au 30.11.2026'));
+});
+
+test('parseInvoicesFromPageTexts ignores invoice header and debtor address in favor of Payable à creditor block', () => {
+  const qrr = makeQrRef('10444322539206932950681840');
+  const pages = [
+    {
+      pageNumber: 1,
+      text: [
+        '2 N° Facture 3214876',
+        'Commune de Vugelles-La Mothe',
+        '1er étage Gauche',
+        '1431 Vugelies-La Mothe',
+        'Entretien installation chauffage bâtiment communal octobre 2026',
+        'Total CHF 59.00',
+        'Section paiement',
+        'Compte / Payable à',
+        'CH60 3076 7000 S526 9780 9',
+        'Chauffage Nord Vaudois Sàrl',
+        'Rue du Lac 14',
+        '1400 Yverdon-les-Bains',
+        'Référence',
+        qrr,
+        'Payable par',
+        'Commune de Vugelles-La Mothe',
+        '1431 Vugelles-La Mothe',
+      ].join('\n'),
+    },
+  ];
+
+  const invoices = parseInvoicesFromPageTexts({
+    pages,
+    settings: DEFAULT_COMMUNE_SETTINGS,
+    mch2Accounts: DEFAULT_MCH2_ACCOUNTS,
+    supplierRules: [],
+    paymentDate: '2026-12-02',
+  });
+
+  assert.equal(invoices.length, 1);
+  assert.equal(invoices[0].supplierName, 'Chauffage Nord Vaudois Sàrl');
+  assert.equal(invoices[0].supplierStreet, 'Rue du Lac 14');
+  assert.equal(invoices[0].supplierPostalCode, '1400');
+  assert.equal(invoices[0].supplierCity, 'Yverdon-les-Bains');
+  assert.equal(invoices[0].invoiceNumber, '3214876');
+});

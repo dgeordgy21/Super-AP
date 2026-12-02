@@ -2,7 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { buildCresusAccountingLabel } from '../src/lib/labelBuilder';
+import { buildCresusAccountingLabel, buildFileShortDescription } from '../src/lib/labelBuilder';
+import {
+  resolveMch2DebitAccount,
+  selectRelevantMch2AccountsForPrompt,
+} from '../src/lib/mch2Matcher';
 import {
   extractPaymentReferenceFromText,
   extractValidIbanFromText,
@@ -147,7 +151,7 @@ export async function pullOllamaModel(rawUrl: string, model: string): Promise<{
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ model: cleanModel, stream: false }),
-    signal: AbortSignal.timeout(20 * 60 * 1000), // Jusqu'à 20 min pour téléchargement CPU
+    signal: AbortSignal.timeout(30 * 60 * 1000),
   });
 
   if (!res.ok) {
@@ -161,10 +165,26 @@ export async function pullOllamaModel(rawUrl: string, model: string): Promise<{
 }
 
 /**
+ * Calcule une fenêtre de contexte Ollama adaptée à la taille du prompt + texte OCR + réponse JSON.
+ * Configurable via OLLAMA_NUM_CTX (minimum 16384, jusqu'à 32768 tokens).
+ */
+export function computeAdaptiveNumCtx(promptAndInputChars: number): number {
+  const envCtx = Number(process.env.OLLAMA_NUM_CTX || 0);
+  if (Number.isFinite(envCtx) && envCtx >= 4096) {
+    return Math.min(65536, Math.round(envCtx));
+  }
+  const estimatedInputTokens = Math.ceil(promptAndInputChars / 3);
+  const required = estimatedInputTokens + 6144;
+  if (required > 22000) return 32768;
+  if (required > 14000) return 24576;
+  return 16384;
+}
+
+/**
  * Découpe les pages OCR en lots cohérents pour Ollama afin de traiter de très gros PDF
  * sans dépasser le contexte ni couper une facture multi-pages en plein milieu.
  */
-function chunkOcrPages(pages: PageText[], maxPagesPerChunk = 8, maxCharsPerChunk = 14_000): PageText[][] {
+function chunkOcrPages(pages: PageText[], maxPagesPerChunk = 10, maxCharsPerChunk = 18_000): PageText[][] {
   if (pages.length <= maxPagesPerChunk) {
     const totalLen = pages.reduce((s, p) => s + p.text.length, 0);
     if (totalLen <= maxCharsPerChunk) return [pages];
@@ -184,7 +204,7 @@ function chunkOcrPages(pages: PageText[], maxPagesPerChunk = 8, maxCharsPerChunk
 
     const overSoftLimit =
       current.length >= maxPagesPerChunk || currentChars + pLen > maxCharsPerChunk;
-    const hardLimit = current.length >= maxPagesPerChunk + 4 || currentChars + pLen > maxCharsPerChunk + 6000;
+    const hardLimit = current.length >= maxPagesPerChunk + 4 || currentChars + pLen > maxCharsPerChunk + 8000;
 
     if (current.length > 0 && ((overSoftLimit && prevHadPaymentEnd) || hardLimit)) {
       chunks.push(current);
@@ -221,13 +241,17 @@ export async function analyzeMultiInvoicePdfWithOllama(params: {
   const baseUrl = validateOllamaBaseUrl(params.settings.ollamaUrl);
   const model = (params.settings.ollamaModel || 'qwen2.5:1.5b').trim();
   const report = params.onProgress;
+  const chunkTimeoutMs = Math.max(
+    120_000,
+    Number(process.env.OLLAMA_TIMEOUT_MS || 1_800_000), // 30 minutes par lot par défaut sur CPU
+  );
 
   const chosenPaymentDate =
     params.paymentDate && /^\d{4}-\d{2}-\d{2}$/.test(params.paymentDate)
       ? params.paymentDate
       : new Date().toISOString().slice(0, 10);
 
-  // Règle 23 : toutes les pages doivent passer à l'OCR fin avant analyse IA
+  // Règle 22 : toutes les pages doivent passer à l'OCR fin avant analyse IA
   const pages = await extractPdfPagesWithLocalOcr(params.pdfBuffer, {
     forceOcr: true,
     onProgress: report,
@@ -241,12 +265,6 @@ export async function analyzeMultiInvoicePdfWithOllama(params: {
       "Impossible d'extraire du texte ou un QR-code suisse depuis ce PDF après OCR.",
     );
   }
-
-  const activeAccounts = params.mch2Accounts
-    .filter((a) => a.active)
-    .slice(0, 120)
-    .map((a) => `${a.code}: ${a.label}`)
-    .join('\n');
 
   const rulesText =
     params.supplierRules.length > 0
@@ -267,26 +285,28 @@ export async function analyzeMultiInvoicePdfWithOllama(params: {
   const chunks = chunkOcrPages(pages);
   logInfo(
     'OLLAMA',
-    `Analyse IA locale via "${model}" sur ${baseUrl} (${params.totalPages} pages en ${chunks.length} lot(s), num_ctx=16384, timeout=900s)`,
+    `Analyse IA locale via "${model}" sur ${baseUrl} (${params.totalPages} pages en ${chunks.length} lot(s), timeout=${Math.round(chunkTimeoutMs / 1000)}s/lot, keep_alive=15m)`,
   );
 
   const allRawEntries: Array<Record<string, unknown>> = [];
+  let previousLotContext = '';
 
   for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
     const chunk = chunks[cIdx];
     const chunkStartPage = chunk[0].pageNumber;
     const chunkEndPage = chunk[chunk.length - 1].pageNumber;
 
-    const progressPct = 62 + Math.round(((cIdx + 0.5) / Math.max(1, chunks.length)) * 30);
-    report?.(
-      progressPct,
-      `Analyse Ollama CPU (lot ${cIdx + 1}/${chunks.length})`,
-      `Traitement des pages ${chunkStartPage} à ${chunkEndPage} par le modèle local ${model}…`,
-    );
-
     const pagesBlock = chunk
       .map((p) => `=== PAGE ${p.pageNumber} ===\n${p.text}`)
       .join('\n\n');
+
+    const chunkAccounts = selectRelevantMch2AccountsForPrompt(params.mch2Accounts, pagesBlock, 180)
+      .map((a) => `${a.code}: ${a.label}`)
+      .join('\n');
+
+    const continuitySection = previousLotContext
+      ? `\nContinuité avec le lot précédent :\n${previousLotContext}`
+      : '';
 
     const systemPrompt = `Tu es un assistant comptable suisse expert en comptabilité publique vaudoise (MCH2, Crésus) et paiements suisses OPAE (pain.001.001.09.ch.03, QR-factures).
 On te fournit le texte OCR précis (pages ${chunkStartPage} à ${chunkEndPage} sur ${params.totalPages}) d'un PDF de factures fournisseurs pour la commune "${params.settings.communeName}".
@@ -299,7 +319,7 @@ Réponds UNIQUEMENT avec un objet JSON valide de la forme :
       "pageStart": ${chunkStartPage},
       "pageEnd": ${chunkStartPage},
       "supplierName": "Nom du fournisseur sur le BVR",
-      "supplierStreet": "Rue",
+      "supplierStreet": "Rue et numéro",
       "supplierPostalCode": "1110",
       "supplierCity": "Morges",
       "supplierIban": "CH4431999123000889012",
@@ -323,14 +343,25 @@ Règles strictes :
   * Lis le corps central (milieu de page) pour déterminer la nature de la prestation / achat / acompte / solde final / période.
   * Si c'est une dépense récurrente pour une période donnée ou un acompte pour un fournisseur déjà présent dans l'historique ci-dessous, copie et adapte le libellé précédent.
   * Sinon utilise strictement le modèle : "Nom du fournisseur sur le BVR - Nature de la prestation, achat, acompte, solde final ou période du.. au ..".
-- Choisis debitAccount dans ce plan comptable MCH2 :
-${activeAccounts}
+- Détermination de debitAccount :
+  * En priorité, regarde si le nom du fournisseur (ou une partie distinctive) est inclus dans un libellé du plan comptable MCH2 ci-dessous : si oui, choisis ce compte !
+  * Sinon choisis le compte MCH2 le plus pertinent selon la nature de la dépense ou les règles/historique ci-dessous :
+${chunkAccounts}
 
 Règles fournisseurs apprises :
 ${rulesText}
 
 Derniers libellés comptables enregistrés :
-${recentLabelsText}`;
+${recentLabelsText}${continuitySection}`;
+
+    const numCtx = computeAdaptiveNumCtx(systemPrompt.length + pagesBlock.length);
+
+    const progressPct = 62 + Math.round(((cIdx + 0.5) / Math.max(1, chunks.length)) * 30);
+    report?.(
+      progressPct,
+      `Analyse Ollama CPU (lot ${cIdx + 1}/${chunks.length})`,
+      `Pages ${chunkStartPage}–${chunkEndPage} via ${model} (contexte ${numCtx} tokens, timeout ${Math.round(chunkTimeoutMs / 60000)} min)…`,
+    );
 
     const chunkStartedAt = Date.now();
     let res: Response;
@@ -342,18 +373,19 @@ ${recentLabelsText}`;
           model,
           stream: false,
           format: 'json',
+          keep_alive: '15m',
           options: {
             temperature: 0,
-            num_ctx: 16384,
-            num_predict: 4096,
+            num_ctx: numCtx,
+            num_predict: 6144,
           },
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: pagesBlock },
           ],
         }),
-        // Règle 24 : timeout conséquent (15 min par lot) pour CPU et gros fichiers
-        signal: AbortSignal.timeout(900_000),
+        // Règle 23 : timeout conséquent (30 min par lot par défaut) pour CPU et gros fichiers
+        signal: AbortSignal.timeout(chunkTimeoutMs),
       });
     } catch (err) {
       const detail = err instanceof Error ? err.message : 'connexion refusée';
@@ -371,7 +403,11 @@ ${recentLabelsText}`;
       );
     }
 
-    const payload = (await res.json()) as { message?: { content?: string } };
+    const payload = (await res.json()) as {
+      message?: { content?: string };
+      prompt_eval_count?: number;
+      eval_count?: number;
+    };
     const rawContent = (payload.message?.content || '').trim();
 
     let parsedJson: unknown;
@@ -395,13 +431,18 @@ ${recentLabelsText}`;
 
     logInfo(
       'OLLAMA',
-      `Lot ${cIdx + 1}/${chunks.length} (p.${chunkStartPage}–${chunkEndPage}) analysé en ${Date.now() - chunkStartedAt} ms -> ${rawArray.length} facture(s)`,
+      `Lot ${cIdx + 1}/${chunks.length} (p.${chunkStartPage}–${chunkEndPage}, num_ctx=${numCtx}) analysé en ${Date.now() - chunkStartedAt} ms -> ${rawArray.length} facture(s) (tokens in=${payload.prompt_eval_count ?? '?'}, out=${payload.eval_count ?? '?'})`,
     );
 
     for (const entry of rawArray) {
       if (entry && typeof entry === 'object') {
         allRawEntries.push(entry as Record<string, unknown>);
       }
+    }
+
+    const lastEntry = rawArray[rawArray.length - 1] as Record<string, unknown> | undefined;
+    if (lastEntry) {
+      previousLotContext = `Dernière facture du lot précédent : ${String(lastEntry.supplierName || 'Inconnu')} (pages ${String(lastEntry.pageStart || chunkEndPage)}–${String(lastEntry.pageEnd || chunkEndPage)}, ${String(lastEntry.amount || 0)} ${String(lastEntry.currency || 'CHF')}).`;
     }
   }
 
@@ -472,16 +513,6 @@ ${recentLabelsText}`;
     ).trim();
 
     const normSupplier = supplierName.trim().toUpperCase();
-    const matchedRule = params.supplierRules.find((r) => {
-      const ruleName = r.supplierName.trim().toUpperCase();
-      if (ruleName === normSupplier) return true;
-      if (finalIban && r.supplierKey === finalIban && normSupplier && ruleName) {
-        const firstWord = normSupplier.split(/\s+/)[0];
-        return firstWord.length >= 3 && ruleName.includes(firstWord);
-      }
-      return false;
-    });
-
     const previousInvoice = (params.recentInvoices || []).find((rec) => {
       const recName = rec.supplierName.trim().toUpperCase();
       if (recName === normSupplier) return true;
@@ -500,6 +531,17 @@ ${recentLabelsText}`;
       natureHint: natureHint || undefined,
     });
 
+    const mch2Resolution = resolveMch2DebitAccount({
+      supplierName,
+      text: sliceText,
+      iban: finalIban,
+      mch2Accounts: params.mch2Accounts,
+      supplierRules: params.supplierRules,
+      previousInvoice,
+      isRecurringOrPeriod: labelInfo.isRecurringOrPeriod,
+      llmSuggestedCode: String(item.debitAccount || '').trim(),
+    });
+
     const llmCresusLabel = String(item.cresusLabel || '').trim();
     const finalCresusLabel =
       labelInfo.adaptedFromPrevious
@@ -508,10 +550,15 @@ ${recentLabelsText}`;
           ? llmCresusLabel.slice(0, 120)
           : labelInfo.cresusLabel;
 
-    const debitAccount = String(matchedRule?.debitAccount || item.debitAccount || '3130').trim();
+    const debitAccount = mch2Resolution.code;
     const parsedAmount = sliceQr?.amount ?? Number(Number(item.amount || 0).toFixed(2));
     const finalCurrency =
       sliceQr?.currency || (String(item.currency || 'CHF').toUpperCase() === 'EUR' ? 'EUR' : 'CHF');
+    const shortFileDescription = buildFileShortDescription({
+      cresusLabel: finalCresusLabel,
+      amount: parsedAmount,
+      currency: finalCurrency,
+    });
 
     return {
       id: `ollama-${Date.now()}-${idx + 1}`,
@@ -531,15 +578,15 @@ ${recentLabelsText}`;
       executionDate: chosenPaymentDate,
       amount: parsedAmount,
       currency: finalCurrency,
-      description: labelInfo.description,
+      description: shortFileDescription,
       debitAccount,
-      creditAccount: params.settings.defaultCreditAccount || '2000',
+      creditAccount: params.settings.defaultCreditAccount || '9101',
       cresusLabel: finalCresusLabel,
       status: 'pending',
       duplicateMatch: null,
-      confidenceNote: labelInfo.adaptedFromPrevious
-        ? `OCR 300 DPI + Ollama (${model}) · Libellé adapté de la facture précédente.`
-        : `OCR 300 DPI + Ollama (${model}) avec vérification QR/IBAN.`,
+      confidenceNote: `OCR 300 DPI + Ollama (${model}) · ${mch2Resolution.reason}.${
+        labelInfo.adaptedFromPrevious ? ' Libellé adapté de la facture précédente.' : ''
+      }`,
     };
   });
 }
